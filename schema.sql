@@ -1,0 +1,563 @@
+-- سيستم تأكيد الأوردرات وحساب الموظفين
+-- انسخ الملف كله في Supabase > SQL Editor واضغط Run مرة واحدة.
+
+create table public.members (
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null,
+  role text not null default 'employee' check (role in ('admin','employee','shipper')),
+  active boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table public.settings (
+  id int primary key default 1 check (id = 1),
+  rate_window int not null default 100 check (rate_window between 10 and 1000),
+  levels jsonb not null
+);
+-- pay = فلوس الموظف على كل أوردر اتسلم. الأرقام دي مبدئية وبتتغير من شاشة الإعدادات.
+insert into public.settings(levels) values ('[
+  {"name":"مبتدئ","min_rate":0,"min_delivered":0,"pay":10},
+  {"name":"برونزي","min_rate":60,"min_delivered":20,"pay":10},
+  {"name":"فضي","min_rate":70,"min_delivered":50,"pay":10},
+  {"name":"دهبي","min_rate":80,"min_delivered":100,"pay":10},
+  {"name":"ماسي","min_rate":90,"min_delivered":200,"pay":10}
+]');
+
+create table public.shifts (
+  id uuid primary key default gen_random_uuid(),
+  employee_id uuid not null references public.members(id),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz
+);
+create unique index one_open_shift on public.shifts(employee_id) where ended_at is null;
+
+create table public.payouts (
+  id uuid primary key default gen_random_uuid(),
+  employee_id uuid not null references public.members(id),
+  orders_count int not null,
+  orders_sum numeric(12,2) not null,
+  adjust numeric(12,2) not null default 0,
+  total numeric(12,2) not null,
+  note text,
+  created_at timestamptz not null default now()
+);
+
+create table public.orders (
+  id uuid primary key default gen_random_uuid(),
+  order_no text not null unique,
+  customer text not null,
+  phone text,
+  city text,
+  address text,
+  items text,
+  ext_id text unique,                        -- رقم الأوردر الداخلي في إيزي أوردر، بيمنع التكرار
+  amount numeric(12,2),
+  note text,
+  employee_id uuid references public.members(id),   -- فاضي = مستني موظف ياخده
+  shift_id uuid references public.shifts(id),
+  status text not null default 'new'
+    check (status in ('new','no_answer','postponed','confirmed','cancelled','shipped','delivered','returned')),
+  code text unique,
+  counted boolean not null default true,      -- المرتجع ده محسوب على نسبة الموظف؟
+  return_reason text,
+  packed_at timestamptz,
+  postponed_until date,                       -- العميل طلب يستلم في يوم معين
+  bosta_addr jsonb,                           -- {city_id, city, district_id, district} من قوايم بوسطة
+  bosta_send text check (bosta_send in ('sending','unknown')),
+  bosta_error text,
+  bosta_code int,                             -- آخر حالة بعتتها بوسطة
+  bosta_type text,
+  bosta_note text,
+  bosta_at timestamptz,
+  commission numeric(12,2),                   -- بتتثبت لحظة تأكيد التسليم
+  payout_id uuid references public.payouts(id),
+  created_at timestamptz not null default now(),
+  shipped_at timestamptz,
+  resolved_at timestamptz,
+  check (status = 'new' or employee_id is not null),
+  check (status not in ('shipped','delivered','returned') or code is not null)
+);
+create index on public.orders(employee_id, resolved_at desc);
+create index on public.orders(status);
+create index on public.orders(created_at desc);
+
+-- أول واحد يسجل بيبقى المدير. أي حد بعده بيستنى موافقة المدير.
+create function public.on_signup() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare first boolean;
+begin
+  perform pg_advisory_xact_lock(771);
+  select not exists(select 1 from public.members) into first;
+  insert into public.members(id, name, role, active) values (
+    new.id,
+    coalesce(nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(new.email, '@', 1)),
+    case when first then 'admin' else 'employee' end, first);
+  return new;
+end $$;
+create trigger on_signup after insert on auth.users for each row execute function public.on_signup();
+
+create function public.is_active() returns boolean
+language sql stable security definer set search_path = '' as
+$$ select exists(select 1 from public.members where id = auth.uid() and active) $$;
+
+create function public.is_admin() returns boolean
+language sql stable security definer set search_path = '' as
+$$ select exists(select 1 from public.members where id = auth.uid() and active and role = 'admin') $$;
+
+-- موظف الشحن: بيشوف الأوردرات المتأكدة بس
+create function public.is_shipper() returns boolean
+language sql stable security definer set search_path = '' as
+$$ select exists(select 1 from public.members where id = auth.uid() and active and role = 'shipper') $$;
+
+create function public.need_ship() returns void
+language plpgsql stable security definer set search_path = '' as
+$$ begin if not (public.is_admin() or public.is_shipper()) then raise exception 'الخطوة دي للمدير أو موظف الشحن'; end if; end $$;
+
+create function public.need_admin() returns void
+language plpgsql stable security definer set search_path = '' as
+$$ begin if not public.is_admin() then raise exception 'الخطوة دي للمدير بس'; end if; end $$;
+
+-- الأكواد ممكن تتكتب بأرقام عربي أو بمسافات
+create function public.clean_code(t text) returns text
+language sql immutable set search_path = '' as
+$$ select upper(regexp_replace(translate(coalesce(t,''), '٠١٢٣٤٥٦٧٨٩', '0123456789'), '[^0-9A-Za-z-]', '', 'g')) $$;
+
+-- نسبة التسليم من آخر N أوردر اتشحنوا واتقفلوا (الملغي قبل الشحن مش داخل)
+create function public.emp_level(p uuid, out rate numeric, out delivered int, out lvl int, out pay numeric)
+language plpgsql stable security definer set search_path = '' as $$
+declare s public.settings; l jsonb; i int := 0;
+begin
+  select * into s from public.settings where id = 1;
+  select round(100.0 * count(*) filter (where x.status = 'delivered') / nullif(count(*), 0), 1) into rate
+    from (select o.status from public.orders o
+          where o.employee_id = p and (o.status = 'delivered' or (o.status = 'returned' and o.counted))
+          order by o.resolved_at desc, o.id limit s.rate_window) x;
+  select count(*) into delivered from public.orders o where o.employee_id = p and o.status = 'delivered';
+  lvl := 0; pay := (s.levels->0->>'pay')::numeric;
+  for l in select * from jsonb_array_elements(s.levels) loop
+    if i > 0 and rate >= (l->>'min_rate')::numeric and delivered >= (l->>'min_delivered')::int then
+      lvl := i; pay := (l->>'pay')::numeric;
+    end if;
+    i := i + 1;
+  end loop;
+end $$;
+
+-- أرقام الفريق. الموظف بيشوف ترتيب زمايله، من غير فلوسهم.
+create function public.team_stats() returns table(
+  id uuid, name text, role text, active boolean, open_shift timestamptz,
+  waiting bigint, confirmed bigint, shipped bigint, delivered bigint, returned bigint,
+  excused bigint, cancelled bigint, rate numeric, lvl int, pay numeric,
+  unpaid_count bigint, unpaid_sum numeric)
+language sql stable security definer set search_path = '' as $$
+  select m.id, m.name, m.role, m.active,
+    (select s.started_at from public.shifts s where s.employee_id = m.id and s.ended_at is null),
+    count(o.id) filter (where o.status in ('new','no_answer','postponed')),
+    count(o.id) filter (where o.status = 'confirmed'),
+    count(o.id) filter (where o.status = 'shipped'),
+    count(o.id) filter (where o.status = 'delivered'),
+    count(o.id) filter (where o.status = 'returned' and o.counted),
+    count(o.id) filter (where o.status = 'returned' and not o.counted),
+    count(o.id) filter (where o.status = 'cancelled'),
+    e.rate, e.lvl, e.pay,
+    case when m.id = auth.uid() or public.is_admin()
+      then count(o.id) filter (where o.status = 'delivered' and o.payout_id is null) end,
+    case when m.id = auth.uid() or public.is_admin()
+      then coalesce(sum(o.commission) filter (where o.status = 'delivered' and o.payout_id is null), 0) end
+  from public.members m
+  left join public.orders o on o.employee_id = m.id
+  cross join lateral public.emp_level(m.id) e
+  where public.is_active() and (m.active or public.is_admin())
+  group by m.id, e.rate, e.lvl, e.pay
+$$;
+
+create function public.toggle_shift(p_employee uuid default null) returns void
+language plpgsql security definer set search_path = '' as $$
+declare e uuid := coalesce(p_employee, auth.uid());
+begin
+  if not public.is_active() then raise exception 'حسابك لسه متفعلش'; end if;
+  if e <> auth.uid() then perform public.need_admin(); end if;
+  update public.shifts set ended_at = now() where employee_id = e and ended_at is null;
+  if not found then insert into public.shifts(employee_id) values (e); end if;
+end $$;
+
+create function public.add_order(p_no text, p_customer text, p_phone text, p_city text,
+  p_address text, p_amount numeric, p_items text, p_note text, p_status text, p_employee uuid default null, p_bosta jsonb default null) returns void
+language plpgsql security definer set search_path = '' as $$
+declare e uuid := coalesce(p_employee, auth.uid()); sh uuid; n text := public.clean_code(p_no);
+begin
+  if not public.is_active() then raise exception 'حسابك لسه متفعلش'; end if;
+  if e <> auth.uid() then perform public.need_admin(); end if;
+  if n = '' or coalesce(trim(p_customer), '') = '' then raise exception 'اكتب رقم الأوردر واسم العميل'; end if;
+  if p_status not in ('new','no_answer','postponed','confirmed','cancelled') then raise exception 'حالة غلط'; end if;
+  select id into sh from public.shifts where employee_id = e and ended_at is null;
+  if sh is null and not public.is_admin() then raise exception 'ابدأ الشفت الأول'; end if;
+  insert into public.orders(order_no, customer, phone, city, address, amount, items, note, bosta_addr, status, employee_id, shift_id)
+  values (n, trim(p_customer), p_phone, p_city, p_address, p_amount, p_items, p_note, p_bosta, p_status, e, sh);
+exception when unique_violation then raise exception 'رقم الأوردر ده متسجل قبل كده';
+end $$;
+
+-- أوردر جاي من إيزي أوردر: بيروح لأقل موظف عنده مكالمات من اللي في الشفت، ولو مفيش حد بيستنى
+create sequence public.import_no start 1001;
+create function public.ingest_order(p_ext text, p_no text, p_customer text, p_phone text, p_city text,
+  p_address text, p_amount numeric, p_items text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare e uuid; sh uuid; n text := public.clean_code(p_no);
+begin
+  perform pg_advisory_xact_lock(772);
+  if exists(select 1 from public.orders where ext_id = p_ext) then return; end if;
+  if n = '' or exists(select 1 from public.orders where order_no = n) then
+    n := 'EO-' || nextval('public.import_no');
+  end if;
+  select s.employee_id, s.id into e, sh from public.shifts s
+    join public.members m on m.id = s.employee_id and m.active and m.role = 'employee'
+    where s.ended_at is null
+    order by (select count(*) from public.orders o where o.employee_id = s.employee_id and o.status in ('new','no_answer','postponed')),
+      (select max(o.created_at) from public.orders o where o.employee_id = s.employee_id) nulls first
+    limit 1;
+  insert into public.orders(order_no, ext_id, customer, phone, city, address, amount, items, employee_id, shift_id)
+  values (n, p_ext, coalesce(nullif(trim(p_customer), ''), 'من غير اسم'), p_phone, p_city, p_address, p_amount, p_items, e, sh);
+end $$;
+
+create function public.queue_count() returns int
+language sql stable security definer set search_path = '' as
+$$ select case when public.is_active() then (select count(*)::int from public.orders where employee_id is null) end $$;
+
+-- الموظف بياخد الأقدم، مش بينقي
+create function public.take_next() returns void
+language plpgsql security definer set search_path = '' as $$
+declare sh uuid;
+begin
+  if not public.is_active() then raise exception 'حسابك لسه متفعلش'; end if;
+  select id into sh from public.shifts where employee_id = auth.uid() and ended_at is null;
+  if sh is null then raise exception 'ابدأ الشفت الأول'; end if;
+  update public.orders set employee_id = auth.uid(), shift_id = sh where id = (
+    select id from public.orders where employee_id is null order by created_at limit 1 for update skip locked);
+  if not found then raise exception 'مفيش أوردرات مستنية'; end if;
+end $$;
+
+create function public.assign_order(p_id uuid, p_employee uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  if not exists(select 1 from public.members where id = p_employee and active) then raise exception 'الموظف ده حسابه واقف'; end if;
+  update public.orders set employee_id = p_employee,
+    shift_id = (select id from public.shifts where employee_id = p_employee and ended_at is null)
+  where id = p_id and status in ('new','no_answer','postponed');
+  if not found then raise exception 'الأوردر ده اتكلم خلاص، مينفعش يتنقل'; end if;
+end $$;
+
+create function public.call_result(p_id uuid, p_status text, p_until date default null) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_active() then raise exception 'حسابك لسه متفعلش'; end if;
+  if p_status not in ('new','no_answer','postponed','confirmed','cancelled') then raise exception 'حالة غلط'; end if;
+  if p_status = 'postponed' and p_until is null then raise exception 'اختار اليوم اللي العميل عايز يستلم فيه'; end if;
+  update public.orders set status = p_status, packed_at = case when p_status = 'confirmed' then packed_at end,
+    postponed_until = case when p_status = 'postponed' then p_until end
+    where id = p_id and employee_id is not null and (employee_id = auth.uid() or public.is_admin())
+      and status in ('new','no_answer','postponed','confirmed','cancelled');
+  if not found then raise exception 'الأوردر ده اتشحن خلاص أو مش بتاعك'; end if;
+end $$;
+
+-- تعديل بيانات العميل قبل الشحن. بعد ما البوليصة تتعمل، المدير بس
+create function public.edit_order(p_id uuid, p_customer text, p_phone text, p_city text, p_address text,
+  p_amount numeric, p_items text, p_note text, p_bosta jsonb default null) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_active() then raise exception 'حسابك لسه متفعلش'; end if;
+  if coalesce(trim(p_customer), '') = '' then raise exception 'اكتب اسم العميل'; end if;
+  update public.orders set customer = trim(p_customer), phone = p_phone, city = p_city, address = p_address,
+    amount = p_amount, items = p_items, note = p_note, bosta_addr = p_bosta, bosta_error = null
+  where id = p_id and status in ('new','no_answer','postponed','confirmed','cancelled')
+    and (public.is_admin() or (employee_id = auth.uid() and code is null));
+  if not found then raise exception 'البوليصة اتعملت، المدير بس اللي يعدّل'; end if;
+end $$;
+
+-- التجهيز: بوليصة (كود) > اتجهز > المندوب استلم (ساعتها بس الأوردر يبقى "اتشحن")
+create function public.set_waybill(p_id uuid, p_code text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare c text := public.clean_code(p_code);
+begin
+  perform public.need_admin();
+  if length(c) < 4 then raise exception 'كود الشحنة ناقص'; end if;
+  update public.orders set code = c, bosta_send = null, bosta_error = null,
+    bosta_code = null, bosta_type = null, bosta_note = null, bosta_at = null
+    where id = p_id and status in ('confirmed','shipped');
+  if not found then raise exception 'لازم الأوردر يبقى متأكد الأول'; end if;
+exception when unique_violation then raise exception 'الكود ده متسجل على أوردر تاني';
+end $$;
+
+create function public.clear_waybill(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  update public.orders set code = null, packed_at = null, bosta_code = null, bosta_type = null,
+    bosta_note = null, bosta_at = null
+    where id = p_id and status in ('new','no_answer','postponed','confirmed','cancelled');
+  if not found then raise exception 'الأوردر ده المندوب استلمه خلاص'; end if;
+end $$;
+
+-- ربط بوسطة: الـ Edge Function بس اللي بتنادي التلاتة دول
+create function public.bosta_claim(p_ids uuid[]) returns setof public.orders
+language sql security definer set search_path = '' as $$
+  update public.orders set bosta_send = 'sending', bosta_error = null
+  where id = any(p_ids) and status = 'confirmed' and code is null and bosta_send is null
+    and bosta_addr->>'district_id' is not null
+  returning * $$;
+
+create function public.bosta_done(p_id uuid, p_code text, p_error text, p_unknown boolean) returns void
+language sql security definer set search_path = '' as $$
+  update public.orders set code = coalesce(nullif(public.clean_code(p_code), ''), code), bosta_error = p_error,
+    bosta_send = case when p_unknown then 'unknown' end
+  where id = p_id and bosta_send = 'sending' $$;
+
+create function public.bosta_event(p_code text, p_state int, p_type text, p_note text, p_at timestamptz) returns void
+language sql security definer set search_path = '' as $$
+  update public.orders set bosta_code = p_state, bosta_type = p_type, bosta_note = p_note, bosta_at = p_at,
+    -- بوسطة خدت الشحنة فعلاً، حتى لو المدير نسي يدوس "المندوب استلم"
+    shipped_at = case when status = 'confirmed' and p_state in (21,24,30,41,45,46,47) then now() else shipped_at end,
+    status = case when status = 'confirmed' and p_state in (21,24,30,41,45,46,47) then 'shipped' else status end
+  where code = public.clean_code(p_code) and (bosta_at is null or bosta_at <= p_at) $$;
+
+-- المدير راجع بوسطة ولقى إن الشحنة متعملتش
+create function public.bosta_retry(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  update public.orders set bosta_send = null where id = p_id and code is null;
+end $$;
+
+create function public.set_packed(p_ids uuid[], p_packed boolean) returns int
+language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  perform public.need_admin();
+  update public.orders set packed_at = case when p_packed then now() end
+    where id = any(p_ids) and status = 'confirmed' and code is not null;
+  get diagnostics n = row_count; return n;
+end $$;
+
+create function public.hand_over(p_ids uuid[]) returns int
+language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  perform public.need_admin();
+  update public.orders set status = 'shipped', shipped_at = now()
+    where id = any(p_ids) and status = 'confirmed' and code is not null and packed_at is not null;
+  get diagnostics n = row_count; return n;
+end $$;
+
+create function public.undo_hand_over(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  update public.orders set status = 'confirmed', shipped_at = null where id = p_id and status = 'shipped';
+  if not found then raise exception 'الأوردر ده مش في الطريق'; end if;
+end $$;
+
+-- المدير بس اللي بيأكد التسليم أو المرتجع بالكود
+create function public.resolve_codes(p_codes text[], p_result text, p_reason text default null, p_counted boolean default true)
+returns int language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  perform public.need_ship();
+  if p_result not in ('delivered','returned') then raise exception 'حالة غلط'; end if;
+  update public.orders o set
+    status = p_result, resolved_at = now(),
+    counted = case when p_result = 'returned' then p_counted else true end,
+    return_reason = case when p_result = 'returned' then p_reason end,
+    commission = case when p_result = 'delivered' then (select e.pay from public.emp_level(o.employee_id) e) end
+  where o.status = 'shipped' and o.code in (select public.clean_code(x) from unnest(p_codes) x);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+create function public.undo_resolve(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  update public.orders set status = 'shipped', resolved_at = null, commission = null,
+    return_reason = null, counted = true
+  where id = p_id and status in ('delivered','returned') and payout_id is null;
+  if not found then raise exception 'الأوردر ده اتحاسب عليه خلاص'; end if;
+end $$;
+
+create function public.delete_order(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  delete from public.orders where id = p_id and code is null and bosta_send is null and status in ('new','no_answer','postponed','confirmed','cancelled');
+  if not found then raise exception 'مينفعش تمسح أوردر ليه بوليصة'; end if;
+end $$;
+
+-- p_expected: المبلغ اللي المدير شايفه قدامه، عشان لو اتغير في نفس اللحظة ميدفعش رقم غلط
+create function public.pay_employee(p_employee uuid, p_expected numeric, p_adjust numeric default 0, p_note text default null)
+returns void language plpgsql security definer set search_path = '' as $$
+declare c int; s numeric; pid uuid;
+begin
+  perform public.need_admin();
+  perform 1 from public.members where id = p_employee for update;
+  perform 1 from public.orders where employee_id = p_employee and status = 'delivered' and payout_id is null for update;
+  select count(*), coalesce(sum(commission), 0) into c, s from public.orders
+    where employee_id = p_employee and status = 'delivered' and payout_id is null;
+  if s <> p_expected then raise exception 'الحساب اتغير، راجع الرقم الجديد'; end if;
+  if c = 0 and coalesce(p_adjust, 0) = 0 then raise exception 'مفيش حاجة تتحاسب عليها'; end if;
+  if s + coalesce(p_adjust, 0) < 0 then raise exception 'الخصم أكبر من الحساب'; end if;
+  insert into public.payouts(employee_id, orders_count, orders_sum, adjust, total, note)
+    values (p_employee, c, s, coalesce(p_adjust, 0), s + coalesce(p_adjust, 0), p_note) returning id into pid;
+  update public.orders set payout_id = pid
+    where employee_id = p_employee and status = 'delivered' and payout_id is null;
+end $$;
+
+create function public.set_member(p_id uuid, p_active boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  if p_id = auth.uid() then raise exception 'مينفعش توقف حسابك'; end if;
+  update public.members set active = p_active where id = p_id;
+end $$;
+
+create function public.save_levels(p_levels jsonb, p_window int) returns void
+language plpgsql security definer set search_path = '' as $$
+declare l jsonb;
+begin
+  perform public.need_admin();
+  if jsonb_typeof(p_levels) <> 'array' or jsonb_array_length(p_levels) < 1 then raise exception 'لازم لفل واحد على الأقل'; end if;
+  for l in select * from jsonb_array_elements(p_levels) loop
+    if coalesce(trim(l->>'name'), '') = '' or coalesce((l->>'pay')::numeric, -1) < 0
+      or coalesce((l->>'min_rate')::numeric, -1) not between 0 and 100
+      or coalesce((l->>'min_delivered')::int, -1) < 0 then raise exception 'راجع أرقام اللفلات'; end if;
+  end loop;
+  update public.settings set levels = p_levels, rate_window = p_window where id = 1;
+end $$;
+
+-- سكرينات محادثات الواتساب مع العميل
+create table public.order_shots (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  path text not null unique,
+  by uuid references public.members(id),
+  created_at timestamptz not null default now()
+);
+create index on public.order_shots(order_id);
+
+create function public.ship_visible(p_status text, p_resolved timestamptz) returns boolean
+language sql stable security definer set search_path = '' as
+$$ select public.is_shipper() and (p_status in ('confirmed','shipped') or p_resolved > now() - interval '3 days') $$;
+
+create function public.can_see_order(p uuid) returns boolean
+language sql stable security definer set search_path = '' as
+$$ select public.is_admin() or exists(select 1 from public.orders o where o.id = p and
+  ((o.employee_id = auth.uid() and public.is_active()) or public.ship_visible(o.status, o.resolved_at))) $$;
+
+-- زراير موظف الشحن: يتم الشحن، إلغاء، تأجيل (واستلم بتستخدم resolve_codes)
+create function public.ship_now(p_id uuid, p_code text default null) returns void
+language plpgsql security definer set search_path = '' as $$
+declare c text := nullif(public.clean_code(p_code), '');
+begin
+  perform public.need_ship();
+  if c is not null and length(c) < 4 then raise exception 'كود الشحنة ناقص'; end if;
+  update public.orders set code = coalesce(c, code), packed_at = coalesce(packed_at, now()),
+    status = 'shipped', shipped_at = now(), postponed_until = null
+  where id = p_id and status = 'confirmed' and coalesce(c, code) is not null;
+  if not found then raise exception 'اكتب كود بوسطة الأول، أو الأوردر اتغيرت حالته'; end if;
+exception when unique_violation then raise exception 'الكود ده متسجل على أوردر تاني';
+end $$;
+
+create function public.ship_hold(p_id uuid, p_until date) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_ship();
+  if p_until is null then raise exception 'اختار اليوم'; end if;
+  update public.orders set postponed_until = p_until where id = p_id and status in ('confirmed','shipped');
+  if not found then raise exception 'الأوردر ده اتغيرت حالته'; end if;
+end $$;
+
+-- قبل الشحن بيبقى "لغى قبل الشحن"، وبعده بيبقى إلغاء بعد الشحن ويتحسب على الموظف
+create function public.ship_cancel(p_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_ship();
+  update public.orders set
+    status = case when status = 'confirmed' then 'cancelled' else 'returned' end,
+    packed_at = null, postponed_until = null,
+    resolved_at = case when status = 'shipped' then now() end,
+    return_reason = case when status = 'shipped' then 'العميل لغى بعد الشحن' end, counted = true
+  where id = p_id and status in ('confirmed','shipped');
+  if not found then raise exception 'الأوردر ده اتغيرت حالته'; end if;
+end $$;
+
+create function public.set_role(p_id uuid, p_role text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_admin();
+  if p_role not in ('employee','shipper') then raise exception 'نوع غلط'; end if;
+  if p_id = auth.uid() then raise exception 'مينفعش تغير نوع حسابك'; end if;
+  update public.members set role = p_role where id = p_id and role <> 'admin';
+end $$;
+
+create function public.folder_order(p_name text) returns uuid
+language sql immutable set search_path = '' as
+$$ select case when split_part(p_name, '/', 1) ~ '^[0-9a-f-]{36}$' then split_part(p_name, '/', 1)::uuid end $$;
+
+create function public.add_shot(p_order uuid, p_path text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.can_see_order(p_order) then raise exception 'الأوردر ده مش بتاعك'; end if;
+  if public.folder_order(p_path) is distinct from p_order then raise exception 'مسار الصورة غلط'; end if;
+  if (select count(*) from public.order_shots where order_id = p_order) >= 20 then raise exception 'الأوردر ده عليه 20 صورة خلاص'; end if;
+  insert into public.order_shots(order_id, path, by) values (p_order, p_path, auth.uid());
+end $$;
+
+-- بيرجع مسار الصورة عشان تتمسح من التخزين
+create function public.del_shot(p_id uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+declare p text;
+begin
+  delete from public.order_shots where id = p_id and (public.is_admin() or (by = auth.uid() and public.is_active()))
+    returning path into p;
+  if p is null then raise exception 'مش هتقدر تمسح الصورة دي'; end if;
+  return p;
+end $$;
+
+-- مكان تخزين الصور (خاص، محدش يشوفه غير اللي يشوف الأوردر)
+insert into storage.buckets(id, name, public, file_size_limit, allowed_mime_types)
+values ('chats', 'chats', false, 3145728, array['image/jpeg','image/png','image/webp'])
+on conflict (id) do nothing;
+create policy chats_read on storage.objects for select to authenticated
+  using (bucket_id = 'chats' and public.can_see_order(public.folder_order(name)));
+create policy chats_add on storage.objects for insert to authenticated
+  with check (bucket_id = 'chats' and public.can_see_order(public.folder_order(name)));
+create policy chats_del on storage.objects for delete to authenticated
+  using (bucket_id = 'chats' and (public.is_admin() or owner_id = (select auth.uid())::text));
+
+-- الصلاحيات: القراية بس من الجداول، وأي تعديل من خلال الدوال اللي فوق
+alter table public.members  enable row level security;
+alter table public.settings enable row level security;
+alter table public.shifts   enable row level security;
+alter table public.payouts  enable row level security;
+alter table public.orders   enable row level security;
+alter table public.order_shots enable row level security;
+
+create policy r on public.members  for select to authenticated using (id = auth.uid() or public.is_admin());
+create policy r on public.settings for select to authenticated using (public.is_active());
+create policy r on public.shifts   for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()));
+create policy r on public.payouts  for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()));
+create policy r on public.order_shots for select to authenticated using (public.can_see_order(order_id));
+create policy r on public.orders   for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()) or public.ship_visible(status, resolved_at));
+
+revoke all on public.members, public.settings, public.shifts, public.payouts, public.orders, public.order_shots from anon, authenticated;
+grant select on public.members, public.settings, public.shifts, public.payouts, public.orders, public.order_shots to authenticated;
+
+revoke execute on all functions in schema public from public, anon, authenticated;
+grant execute on function
+  public.is_active(), public.is_admin(), public.team_stats(), public.toggle_shift(uuid),
+  public.add_order(text,text,text,text,text,numeric,text,text,text,uuid,jsonb), public.call_result(uuid,text,date),
+  public.bosta_retry(uuid), public.edit_order(uuid,text,text,text,text,numeric,text,text,jsonb), public.set_waybill(uuid,text), public.clear_waybill(uuid),
+  public.set_packed(uuid[],boolean), public.hand_over(uuid[]), public.undo_hand_over(uuid), public.resolve_codes(text[],text,text,boolean), public.undo_resolve(uuid),
+  public.delete_order(uuid), public.pay_employee(uuid,numeric,numeric,text), public.set_member(uuid,boolean),
+  public.save_levels(jsonb,int), public.can_see_order(uuid), public.is_shipper(), public.ship_visible(text,timestamptz), public.ship_now(uuid,text), public.ship_hold(uuid,date), public.ship_cancel(uuid), public.set_role(uuid,text), public.folder_order(text), public.add_shot(uuid,text), public.del_shot(uuid), public.queue_count(), public.take_next(), public.assign_order(uuid,uuid)
+to authenticated;
+grant execute on function public.ingest_order(text,text,text,text,text,text,numeric,text) to service_role;
+grant execute on function public.bosta_claim(uuid[]), public.bosta_done(uuid,text,text,boolean),
+  public.bosta_event(text,int,text,text,timestamptz), public.is_admin(), public.is_active() to service_role;
