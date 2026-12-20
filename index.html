@@ -261,7 +261,7 @@ const V={
       <section><h2>لسه في الطريق (${staff().reduce((a,s)=>a+Number(s.shipped),0)})</h2>${way.map(o=>ord(o)).join('')||'<p>كل الشحنات متأكدة.</p>'}</section>`},
   async orders(){
     const s=S.stats.find(x=>x.id===S.me.id);
-    return `${admin()?'':`<section class="zone row sp"><div><h2>${s.open_shift?'الشفت شغال':'الشفت مقفول'}</h2><p class="soft">${s.open_shift?'من '+when(s.open_shift):'ابدأ الشفت عشان تقدر تسجل أوردرات'}</p></div><button class="${s.open_shift?'':'go'}" data-a="shift">${s.open_shift?'اقفل الشفت':'ابدأ الشفت'}</button></section>`}
+    return `${admin()?'':`${lvStrip(s)}<section class="zone row sp"><div><h2>${s.open_shift?'الشفت شغال':'الشفت مقفول'}</h2><p class="soft">${s.open_shift?'من '+when(s.open_shift):'ابدأ الشفت عشان تقدر تسجل أوردرات'}</p></div><button class="${s.open_shift?'':'go'}" data-a="shift">${s.open_shift?'اقفل الشفت':'ابدأ الشفت'}</button></section>`}
     ${S.queue&&!admin()?`<section class="zone row sp"><div><h3>أوردرات مستنية موظف: ${S.queue}</h3><p class="soft">بتاخد الأقدم الأول</p></div><button class="go" data-a="take" ${s.open_shift?'':'disabled'}>خد اللي عليه الدور</button></section>`:''}<section><div class="row sp"></div>
     <div class="grid" style="margin-bottom:12px"><input id="q" type="search" aria-label="بحث" placeholder="رقم الأوردر، الكود، الاسم أو التليفون" value="${h(S.f.q)}"><select id="fs" aria-label="الحالة"><option value="">كل الحالات</option>${Object.entries(ST).map(([k,v])=>`<option value="${k}" ${S.f.status===k?'selected':''}>${v}</option>`).join('')}</select>
     ${admin()?`<select id="fe" aria-label="الموظف"><option value="">كل الموظفين</option><option value="none" ${S.f.emp==='none'?'selected':''}>مستني موظف (${S.queue})</option>${staff().map(x=>`<option value="${h(x.id)}" ${S.f.emp===x.id?'selected':''}>${h(x.name)}</option>`).join('')}</select>`:''}</div><div class="ord hd"><span>العميل</span><span>الحالة والمنتجات</span><span>${admin()?'الكود والموظف':'الكود والتاريخ'}</span><span></span></div><div id="list">${await list()}</div></section>`},
@@ -272,7 +272,7 @@ const V={
   async level(){
     const s=S.stats.find(x=>x.id===S.me.id),n=S.cfg.levels[s.lvl+1],left=n?Math.max(0,n.min_delivered-s.delivered):0;
     return `<section class="zone"><div class="num">${h(S.cfg.levels[s.lvl].name)}</div><p>نسبة تسليمك <b>${rate(s)}</b> من اللي اتشحن، و ${s.delivered} أوردر استلموا.</p><div style="margin-block:16px;background:var(--bg);border-radius:4px">${track(s)}</div><p><b>${n?`عشان تبقى ${h(n.name)}: ${[left&&`لسه ${left} أوردر يتسلموا`,(s.rate??0)<n.min_rate&&`ارفع النسبة لـ ${+n.min_rate}%`].filter(Boolean).join('، و')||'كمّل كده'}`:'إنت في أعلى لفل'}</b></p></section>
-    <section><h2>اللفلات</h2><div class="steps" style="margin-top:12px">${S.cfg.levels.map((l,i)=>`<div class="${i===s.lvl?'on':''}"><h3>${h(l.name)}</h3><p class="soft">نسبة ${+l.min_rate}% و ${+l.min_delivered} أوردر</p><b>${cash(l.pay)} للأوردر</b></div>`).join('')}</div><p class="soft" style="margin-top:10px">اللي لغى قبل الشحن مش بيأثر على نسبتك. اللي بيأثر هو اللي رجع بعد ما اتشحن.</p></section>
+    <section><h2>اللفلات</h2><div class="steps" style="margin-top:12px">${S.cfg.levels.map((l,i)=>`<div class="${i===s.lvl?'on':''}"><h3>${h(l.name)}</h3><p class="soft">نسبة ${+l.min_rate}% و ${+l.min_delivered} أوردر</p><b>${cash(l.pay)} للأوردر</b></div>`).join('')}</div><p class="soft" style="margin-top:10px">النسبة بتتحسب لوحدها من بوسطة: كل شحنة توصل بترفعها، وكل شحنة ترجع بتنزلها. اللي لغى قبل الشحن مش بيأثر عليها. والفلوس بتنزل في محفظتك أول ما الأوردر اللي أكدته تتعمله بوليصة، بسعر لفلك ساعتها.</p></section>
     <section><h2>ترتيب الفريق</h2>${rank()}</section>`},
   async ship(){
     const all=await api.orders({ship:1,limit:1000}),today=new Date().toLocaleDateString('en-CA');
@@ -303,6 +303,10 @@ function ding(force,which){if(!force&&!soundOn())return;unlock();const k=which||
   if(k==='mine'){const u=pref('orders-tone-file',null);if(u){const a=new Audio(u);a.play().catch(()=>{});return}}
   if(!AC)return;const t=AC.currentTime+.02;(TONES[k]||TONES.bell)[1].forEach(([f,d,l])=>{const o=AC.createOscillator(),v=AC.createGain();o.type=k==='cash'?'triangle':'sine';o.frequency.value=f;o.connect(v);v.connect(AC.destination);v.gain.setValueAtTime(0,t+d);v.gain.linearRampToValueAtTime(.35,t+d+.02);v.gain.exponentialRampToValueAtTime(.001,t+d+l);o.start(t+d);o.stop(t+d+l+.05)})}
 function bump(n){const me=S.me?.id;if(S.pn!=null&&S.pw===me&&n>S.pn){ding();toast(n-S.pn>1?`وصل ${n-S.pn} أوردرات جديدة`:S.me.role==='shipper'?'أوردر جديد جاهز للشحن':S.me.role==='admin'?'أوردر جديد وصل':'جالك أوردر جديد')}S.pn=n;S.pw=me}
+// شريط اللفل للموظف: لفله ونسبته وفلوس الأوردر واللي فاضل للفل الجاي
+const nextLv=s=>{const n=S.cfg.levels[s.lvl+1];if(!n)return'إنت في أعلى لفل';const left=Math.max(0,n.min_delivered-s.delivered);return 'عشان تبقى '+n.name+': '+([left&&'لسه '+left+' أوردر يتسلموا',(s.rate??0)<n.min_rate&&'ارفع نسبتك لـ '+(+n.min_rate)+'%'].filter(Boolean).join('، و')||'كمّل كده')};
+const lvStrip=s=>`<section class="row sp" style="gap:12px"><div class="row" style="gap:12px">${badge(s)}<div><b>نسبة التسليم ${rate(s)}</b> · كل أوردر بـ ${cash(s.pay)}<div class="soft">${h(nextLv(s))}</div></div></div><button data-a="tab" data-id="level">اللفل بتاعي</button></section>`;
+function lvUp(s){let k='orders-lvl-'+s.id,o=null;try{o=localStorage.getItem(k);localStorage.setItem(k,s.lvl)}catch{}if(o!=null&&s.lvl>+o){ding(1);toast('مبروك! بقيت '+S.cfg.levels[s.lvl].name+'، وكل أوردر بقى بـ '+cash(S.cfg.levels[s.lvl].pay))}}
 const theme=()=>{try{return localStorage.getItem('orders-theme')||''}catch{return document.documentElement.dataset.theme||''}};
 const rank=()=>staff().filter(x=>x.active).sort((a,b)=>(b.rate??-1)-(a.rate??-1)).map(x=>`<div class="rank">${av(x.name)}<div><h3>${h(x.name)}</h3>${badge(x)}</div>${track(x)}<b class="num">${rate(x)}</b></div>`).join('');
 const lvRow=l=>`<div class="lv"><label>الاسم<input name="name" required value="${h(l.name)}"></label><label>أقل نسبة %<input name="min_rate" type="number" min="0" max="100" required value="${+l.min_rate}"></label><label>أقل عدد اتسلم<input name="min_delivered" type="number" min="0" required value="${+l.min_delivered}"></label><label>جنيه للأوردر<input name="pay" type="number" min="0" step="0.5" required value="${+l.pay}"></label><button type="button" class="bad" data-a="lvdel">شيل</button></div>`;
@@ -374,7 +378,8 @@ async function draw(){
   $('#tabs').innerHTML=tabs().filter(x=>short[x[0]]).slice(0,4).map(x=>it(x,short[x[0]])).join('');
   $('#ttl').textContent=tabs().find(x=>x[0]===S.tab)[1];$('#date').textContent=new Date().toLocaleDateString('ar-EG-u-nu-latn',{weekday:'long',day:'numeric',month:'long'});
   $('#addb').hidden=!['home','orders'].includes(S.tab);$('#addb').disabled=!admin()&&!S.stats.find(s=>s.id===S.me.id)?.open_shift;
-  $('#who').innerHTML=`${av(S.me.name)}<div><b>${h(S.me.name)}</b><div class="soft">${admin()?'الإدارة، كل الصلاحيات':shipper()?'موظف الشحن':'خدمة عملاء'}</div></div>`;
+  const ms=S.stats.find(x=>x.id===S.me.id);$('#who').innerHTML=`${av(S.me.name)}<div><b>${h(S.me.name)}</b><div class="soft">${admin()?'الإدارة، كل الصلاحيات':shipper()?'موظف الشحن':'خدمة عملاء'}</div>${!admin()&&!shipper()&&ms?`<div style="margin-top:4px">${badge(ms)} <span class="soft">${rate(ms)}</span></div>`:''}</div>`;
+  if(!admin()&&!shipper()&&ms)lvUp(ms);
   if(DEMO)$('#as').innerHTML=api.people.filter(p=>p.active).map(p=>`<option value="${p.id}" ${p.id===S.me.id?'selected':''}>${h(p.name)}</option>`).join('');
 }
 const go=async(f,msg)=>{try{const r=await f();if(msg)toast(typeof msg==='function'?msg(r):msg);await draw();return true}catch(e){toast(e.message);return false}};
