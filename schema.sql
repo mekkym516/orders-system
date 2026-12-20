@@ -566,15 +566,15 @@ create policy chats_del on storage.objects for delete to authenticated
 create function public.credit_on_waybill() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
-  if new.code is not null and (tg_op = 'INSERT' or old.code is null)
-     and new.commission is null and new.employee_id is not null then
+  if new.payout_id is not null then return new; end if;   -- اتحاسب خلاص
+  if new.code is null or new.status = 'cancelled' then
+    new.commission := null;   -- البوليصة اتشالت أو العميل لغى قبل الشحن: مش أوردر مؤكد
+  elsif new.commission is null and new.employee_id is not null then
     new.commission := (select e.pay from public.emp_level(new.employee_id) e);
-  elsif new.code is null and tg_op = 'UPDATE' and old.code is not null and new.payout_id is null then
-    new.commission := null;   -- البوليصة اتلغت قبل الحساب
   end if;
   return new;
 end $$;
-create trigger credit_on_waybill before insert or update of code on public.orders
+create trigger credit_on_waybill before insert or update of code, status on public.orders
   for each row execute function public.credit_on_waybill();
 
 -- الصلاحيات: القراية بس من الجداول، وأي تعديل من خلال الدوال اللي فوق
