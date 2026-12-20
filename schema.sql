@@ -14,13 +14,11 @@ create table public.settings (
   rate_window int not null default 100 check (rate_window between 10 and 1000),
   levels jsonb not null
 );
--- pay = فلوس الموظف على كل أوردر اتسلم. الأرقام دي مبدئية وبتتغير من شاشة الإعدادات.
+-- pay = فلوس الموظف على كل أوردر يتعمله بوليصة. min_rate = أقل نسبة تأكيد. بيتغيروا من شاشة اللفلات.
 insert into public.settings(levels) values ('[
-  {"name":"مبتدئ","min_rate":0,"min_delivered":0,"pay":10},
-  {"name":"برونزي","min_rate":60,"min_delivered":20,"pay":10},
-  {"name":"فضي","min_rate":70,"min_delivered":50,"pay":10},
-  {"name":"دهبي","min_rate":80,"min_delivered":100,"pay":10},
-  {"name":"ماسي","min_rate":90,"min_delivered":200,"pay":10}
+  {"name":"برونزي","min_rate":0,"min_delivered":0,"pay":5},
+  {"name":"فضي","min_rate":80,"min_delivered":0,"pay":10},
+  {"name":"ذهبي","min_rate":90,"min_delivered":0,"pay":20}
 ]');
 
 create table public.shifts (
@@ -122,21 +120,22 @@ create function public.clean_code(t text) returns text
 language sql immutable set search_path = '' as
 $$ select upper(regexp_replace(translate(coalesce(t,''), '٠١٢٣٤٥٦٧٨٩', '0123456789'), '[^0-9A-Za-z-]', '', 'g')) $$;
 
--- نسبة التسليم من آخر N أوردر اتشحنوا واتقفلوا (الملغي قبل الشحن مش داخل)
+-- لفل الموظف وسعر الأوردر بتاعه
 create function public.emp_level(p uuid, out rate numeric, out delivered int, out lvl int, out pay numeric)
 language plpgsql stable security definer set search_path = '' as $$
 declare s public.settings; l jsonb; i int := 0;
 begin
   select * into s from public.settings where id = 1;
-  select round(100.0 * count(*) filter (where x.status = 'delivered') / nullif(count(*), 0), 1) into rate
+  -- نسبة التأكيد: اللي أكده ÷ اللي جاله واتقفل (اتأكد أو اتلغى). جاله 10 وأكد 9 = 90%
+  select round(100.0 * count(*) filter (where x.status <> 'cancelled') / nullif(count(*), 0), 1) into rate
     from (select o.status from public.orders o
-          where o.employee_id = p and (o.status = 'delivered' or (o.status = 'returned' and o.counted))
-          order by o.resolved_at desc, o.id limit s.rate_window) x;
+          where o.employee_id = p and o.status in ('confirmed','shipped','delivered','returned','cancelled')
+          order by o.created_at desc, o.id limit s.rate_window) x;
   -- العدد = البواليص اللي اتعملت لأوردراته (زي الفلوس بالظبط)
   select count(*) into delivered from public.orders o where o.employee_id = p and o.commission is not null;
   lvl := 0; pay := (s.levels->0->>'pay')::numeric;
   for l in select * from jsonb_array_elements(s.levels) loop
-    if i > 0 and (rate is null or rate >= (l->>'min_rate')::numeric) and delivered >= (l->>'min_delivered')::int then
+    if i > 0 and rate >= (l->>'min_rate')::numeric and delivered >= (l->>'min_delivered')::int then
       lvl := i; pay := (l->>'pay')::numeric;
     end if;
     i := i + 1;
