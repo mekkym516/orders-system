@@ -101,8 +101,13 @@ Deno.serve(async (req) => {
     const auth = req.headers.get("authorization") || "";
     const needAdmin = b.action === "ship" || b.action === "awb";
     let allowed = false;
-    try { allowed = await db(needAdmin ? "is_admin" : "is_active", {}, auth); } catch { /* توكن مش سليم */ }
-    if (allowed !== true) return json({ error: needAdmin ? "الخطوة دي للمدير بس" : "ادخل بحسابك الأول" }, 401);
+    // الشحن وطباعة البوالص: المدير أو موظف الشحن
+    try {
+      allowed = needAdmin
+        ? (await db("is_admin", {}, auth)) === true || (await db("is_shipper", {}, auth)) === true
+        : await db("is_active", {}, auth);
+    } catch { /* توكن مش سليم */ }
+    if (allowed !== true) return json({ error: needAdmin ? "الخطوة دي للمدير أو موظف الشحن" : "ادخل بحسابك الأول" }, 401);
     if (!env("BOSTA_API_KEY")) return json({ error: "مفتاح بوسطة لسه متحطش في Supabase" });
 
     if (b.action === "cities") {
