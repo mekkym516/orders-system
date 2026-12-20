@@ -132,10 +132,11 @@ begin
     from (select o.status from public.orders o
           where o.employee_id = p and (o.status = 'delivered' or (o.status = 'returned' and o.counted))
           order by o.resolved_at desc, o.id limit s.rate_window) x;
-  select count(*) into delivered from public.orders o where o.employee_id = p and o.status = 'delivered';
+  -- العدد = البواليص اللي اتعملت لأوردراته (زي الفلوس بالظبط)
+  select count(*) into delivered from public.orders o where o.employee_id = p and o.commission is not null;
   lvl := 0; pay := (s.levels->0->>'pay')::numeric;
   for l in select * from jsonb_array_elements(s.levels) loop
-    if i > 0 and rate >= (l->>'min_rate')::numeric and delivered >= (l->>'min_delivered')::int then
+    if i > 0 and (rate is null or rate >= (l->>'min_rate')::numeric) and delivered >= (l->>'min_delivered')::int then
       lvl := i; pay := (l->>'pay')::numeric;
     end if;
     i := i + 1;
@@ -146,7 +147,7 @@ end $$;
 create function public.team_stats() returns table(
   id uuid, name text, role text, active boolean, open_shift timestamptz,
   waiting bigint, confirmed bigint, shipped bigint, delivered bigint, returned bigint,
-  excused bigint, cancelled bigint, rate numeric, lvl int, pay numeric,
+  excused bigint, cancelled bigint, rate numeric, lvl int, pay numeric, billed int,
   unpaid_count bigint, unpaid_sum numeric)
 language sql stable security definer set search_path = '' as $$
   select m.id, m.name, m.role, m.active,
@@ -158,7 +159,7 @@ language sql stable security definer set search_path = '' as $$
     count(o.id) filter (where o.status = 'returned' and o.counted),
     count(o.id) filter (where o.status = 'returned' and not o.counted),
     count(o.id) filter (where o.status = 'cancelled'),
-    e.rate, e.lvl, e.pay,
+    e.rate, e.lvl, e.pay, e.delivered,
     case when m.id = auth.uid() or public.is_admin()
       then count(o.id) filter (where o.commission is not null and o.payout_id is null) end,
     case when m.id = auth.uid() or public.is_admin()
@@ -167,7 +168,7 @@ language sql stable security definer set search_path = '' as $$
   left join public.orders o on o.employee_id = m.id
   cross join lateral public.emp_level(m.id) e
   where public.is_active() and (m.active or public.is_admin())
-  group by m.id, e.rate, e.lvl, e.pay
+  group by m.id, e.rate, e.lvl, e.pay, e.delivered
 $$;
 
 create function public.toggle_shift(p_employee uuid default null) returns void
