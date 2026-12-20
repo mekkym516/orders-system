@@ -69,7 +69,7 @@ create table public.orders (
   bosta_type text,
   bosta_note text,
   bosta_at timestamptz,
-  commission numeric(12,2),                   -- بتتثبت لحظة تأكيد التسليم
+  commission numeric(12,2),                   -- فلوس الموظف، بتتثبت أول ما الأوردر تتعمله بوليصة
   payout_id uuid references public.payouts(id),
   created_at timestamptz not null default now(),
   shipped_at timestamptz,
@@ -160,9 +160,9 @@ language sql stable security definer set search_path = '' as $$
     count(o.id) filter (where o.status = 'cancelled'),
     e.rate, e.lvl, e.pay,
     case when m.id = auth.uid() or public.is_admin()
-      then count(o.id) filter (where o.status = 'delivered' and o.payout_id is null) end,
+      then count(o.id) filter (where o.commission is not null and o.payout_id is null) end,
     case when m.id = auth.uid() or public.is_admin()
-      then coalesce(sum(o.commission) filter (where o.status = 'delivered' and o.payout_id is null), 0) end
+      then coalesce(sum(o.commission) filter (where o.commission is not null and o.payout_id is null), 0) end
   from public.members m
   left join public.orders o on o.employee_id = m.id
   cross join lateral public.emp_level(m.id) e
@@ -365,8 +365,7 @@ begin
   update public.orders o set
     status = p_result, resolved_at = now(),
     counted = case when p_result = 'returned' then p_counted else true end,
-    return_reason = case when p_result = 'returned' then p_reason end,
-    commission = case when p_result = 'delivered' then (select e.pay from public.emp_level(o.employee_id) e) end
+    return_reason = case when p_result = 'returned' then p_reason end
   where o.status = 'shipped' and o.code in (select public.clean_code(x) from unnest(p_codes) x);
   get diagnostics n = row_count;
   return n;
@@ -376,10 +375,10 @@ create function public.undo_resolve(p_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   perform public.need_admin();
-  update public.orders set status = 'shipped', resolved_at = null, commission = null,
+  update public.orders set status = 'shipped', resolved_at = null,
     return_reason = null, counted = true
-  where id = p_id and status in ('delivered','returned') and payout_id is null;
-  if not found then raise exception 'الأوردر ده اتحاسب عليه خلاص'; end if;
+  where id = p_id and status in ('delivered','returned');
+  if not found then raise exception 'الأوردر ده مش متأكد تسليمه'; end if;
 end $$;
 
 create function public.delete_order(p_id uuid) returns void
@@ -397,16 +396,16 @@ declare c int; s numeric; pid uuid;
 begin
   perform public.need_admin();
   perform 1 from public.members where id = p_employee for update;
-  perform 1 from public.orders where employee_id = p_employee and status = 'delivered' and payout_id is null for update;
+  perform 1 from public.orders where employee_id = p_employee and commission is not null and payout_id is null for update;
   select count(*), coalesce(sum(commission), 0) into c, s from public.orders
-    where employee_id = p_employee and status = 'delivered' and payout_id is null;
+    where employee_id = p_employee and commission is not null and payout_id is null;
   if s <> p_expected then raise exception 'الحساب اتغير، راجع الرقم الجديد'; end if;
   if c = 0 and coalesce(p_adjust, 0) = 0 then raise exception 'مفيش حاجة تتحاسب عليها'; end if;
   if s + coalesce(p_adjust, 0) < 0 then raise exception 'الخصم أكبر من الحساب'; end if;
   insert into public.payouts(employee_id, orders_count, orders_sum, adjust, total, note)
     values (p_employee, c, s, coalesce(p_adjust, 0), s + coalesce(p_adjust, 0), p_note) returning id into pid;
   update public.orders set payout_id = pid
-    where employee_id = p_employee and status = 'delivered' and payout_id is null;
+    where employee_id = p_employee and commission is not null and payout_id is null;
 end $$;
 
 create function public.set_member(p_id uuid, p_active boolean) returns void
@@ -530,6 +529,21 @@ create policy chats_add on storage.objects for insert to authenticated
   with check (bucket_id = 'chats' and public.can_see_order(public.folder_order(name)));
 create policy chats_del on storage.objects for delete to authenticated
   using (bucket_id = 'chats' and (public.is_admin() or owner_id = (select auth.uid())::text));
+
+-- فلوس الموظف بتنزل أول ما الأوردر تتعمله بوليصة (كود بوسطة)، للموظف اللي أكده
+create function public.credit_on_waybill() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.code is not null and (tg_op = 'INSERT' or old.code is null)
+     and new.commission is null and new.employee_id is not null then
+    new.commission := (select e.pay from public.emp_level(new.employee_id) e);
+  elsif new.code is null and tg_op = 'UPDATE' and old.code is not null and new.payout_id is null then
+    new.commission := null;   -- البوليصة اتلغت قبل الحساب
+  end if;
+  return new;
+end $$;
+create trigger credit_on_waybill before insert or update of code on public.orders
+  for each row execute function public.credit_on_waybill();
 
 -- الصلاحيات: القراية بس من الجداول، وأي تعديل من خلال الدوال اللي فوق
 alter table public.members  enable row level security;

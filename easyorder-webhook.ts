@@ -7,8 +7,15 @@ const reply = (status, text) => new Response(text, { status });
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return reply(405, "POST only");
-  const secret = Deno.env.get("EASYORDERS_SECRET");
-  if (!secret || req.headers.get("secret") !== secret) return reply(401, "bad secret");
+  // إيزي أوردر بيعرض الكود بصيغة base64، وممكن يبعته بيها أو من غيرها
+  const secret = (Deno.env.get("EASYORDERS_SECRET") || "").trim();
+  const got = (req.headers.get("secret") || "").trim();
+  const b64 = (t) => { try { return btoa(t); } catch { return ""; } };
+  const unb64 = (t) => { try { return atob(t); } catch { return ""; } };
+  if (!secret || !got || ![got, b64(got), unb64(got)].some((x) => x && (x === secret || x === unb64(secret)))) {
+    console.error("bad secret", { got: got.length, saved: secret.length });
+    return reply(401, "bad secret");
+  }
   let o;
   try { o = await req.json(); } catch { return reply(400, "bad json"); }
   // تغيير حالة أوردر قديم مش أوردر جديد
