@@ -328,7 +328,7 @@ function shipCard(o){
   const stt=held(o)?'متأجل لـ '+day(o.postponed_until):o.status==='returned'?(on.cancel?'إلغاء بعد الشحن':'مرتجع'):o.status==='confirmed'?'جاهز للشحن':ST[o.status];
   return `<div class="ord"><div><b>${h(o.customer)}</b><div class="soft">أوردر <span class="ltr">${h(o.order_no)}</span>${o.city?' · '+h(o.city):''}</div>${o.address?`<div class="soft">${h(o.address)}</div>`:''}${ph?`<a class="soft ltr" target="_blank" rel="noopener" href="https://wa.me/${h(ph.replace(/^0/,'20'))}">${h(ph)}</a>`:''}</div>
   <div><span class="st ${held(o)?'postponed':o.status}">${stt}</span>${o.items?`<div><b>${h(o.items)}</b></div>`:''}${o.note?`<div class="soft">${h(o.note)}</div>`:''}</div>
-  <div>${o.amount?`<b class="num">تحصيل ${cash(o.amount)}</b>`:''}${o.code?`<div><span class="ltr">${h(o.code)}</span></div>`:'<div class="soft">لسه مفيش كود</div>'}${o.code&&bsText(o)?`<div class="soft">بوسطة: ${h(bsText(o))}</div>`:''}</div><div></div>
+  <div>${o.amount?`<b class="num">تحصيل ${cash(o.amount)}</b>`:''}${o.code?`<div><span class="ltr">${h(o.code)}</span> <button data-a="awb1" data-code="${h(o.code)}" style="min-height:30px;padding:2px 10px">اطبع</button></div>`:'<div class="soft">يتم الشحن هيعمل البوليصة على بوسطة</div>'}${o.code&&bsText(o)?`<div class="soft">بوسطة: ${h(bsText(o))}</div>`:''}</div><div></div>
   <div class="six four" role="group" aria-label="شحن أوردر ${h(o.order_no)}">${FOUR.map(([k,t])=>`<button class="s-${k}${on[k]?' on':''}" data-a="s4" data-id="${h(o.id)}" data-v="${k}" data-code="${h(o.code)}" aria-pressed="${!!on[k]}" ${ok[k]?'':'disabled'}>${t}</button>`).join('')}</div>
   <div class="shots" data-shots="${h(o.id)}"><label class="up">${ico('cam')}<span>سكرين واتساب</span><input type="file" accept="image/*" multiple data-up="${h(o.id)}" class="vh"></label></div></div>`}
 const more=x=>`<details class="more"><summary aria-label="اختيارات تانية">⋯</summary><div>${x}</div></details>`;
@@ -404,8 +404,17 @@ async function upShots(t){const o=t.dataset.up,fs=[...t.files].filter(f=>f.type.
   for(const f of fs){try{await api.upload(o,await shrink(f));n++}catch(e){toast(e.message);break}}if(n){toast(n+' صورة اترفعت');await fillShots()}}
 const A={
   sf:i=>{S.sf=i;return draw()},
+  // يتم الشحن من غير كود: البوليصة بتتعمل على بوسطة لوحدها، وبوسطة بتبعت الحالة لحد ما الشحنة توصل أو ترجع
+  autoShip:async i=>{const o=(await api.orders({id:i}))[0];if(!o)return toast('الأوردر ده اتغيرت حالته');const m=lack(o);
+    if(o.bosta_send)return toast('الرد من بوسطة اتقطع على الأوردر ده، راجعه من صفحة التجهيز');
+    if(m.length){toast('ناقص: '+m.join('، ')+'. كمّلهم الأول');return A.edit(i)}
+    ask(`<h2>تشحن الأوردر ده على بوسطة؟</h2><p>هتتعمل بوليصة على حساب بوسطة لوحدها، والسيستم هيتابع حالة الشحنة لحد ما توصل أو ترجع.</p><p><b>${h(o.customer)}</b> · تحصيل ${cash(o.amount)}</p><p id="prog" class="soft" role="status"></p>`,async()=>{$('#prog').textContent='بيتبعت لبوسطة...';
+      try{const [r]=await api.bosta('ship',{ids:[i]});
+        if(r?.code){await api.shipNow(i);await draw();toast('اتعملت بوليصة '+r.code+' واتسجل إنه اتشحن');return true}
+        await draw();toast(r?.error?'بوسطة رفضت: '+r.error:r?.unknown?'الرد من بوسطة اتقطع، راجعه من صفحة التجهيز':'الأوردر ده اتغيرت حالته');return true}
+      catch(e){toast(e.message);return false}})},
   s4:(i,b)=>{const v=b.dataset.v,c=b.dataset.code;
-    if(v==='go')return c?ask(`<h2>الأوردر ده اتشحن؟</h2><p>كود بوسطة <b class="ltr">${h(c)}</b></p>`,()=>go(()=>api.shipNow(i),'اتسجل إنه اتشحن')):ask('<h2>كود شحنة بوسطة</h2><label>الكود<input name="c" dir="ltr" required autocomplete="off"></label>',x=>go(()=>api.shipNow(i,x.c),'اتسجل إنه اتشحن'));
+    if(v==='go')return c?ask(`<h2>الأوردر ده اتشحن؟</h2><p>كود بوسطة <b class="ltr">${h(c)}</b>. السيستم هيتابع الشحنة من بوسطة لوحده لحد ما توصل أو ترجع.</p>`,()=>go(()=>api.shipNow(i),'اتسجل إنه اتشحن')):A.autoShip(i);
     if(v==='cancel')return ask(`<h2>العميل لغى الأوردر؟</h2><p>${c&&b.closest('.ord').querySelector('.st.shipped')?'الشحنة خرجت، فهيتسجل إلغاء بعد الشحن ويتحسب على الموظف.':'لسه متشحنش، فمش هيأثر على نسبة الموظف.'+(c?' افتكر تلغي البوليصة من بوسطة.':'')}</p>`,()=>go(()=>api.shipCancel(i),'اتسجل إلغاء'));
     if(v==='hold'){const d=new Date();d.setDate(d.getDate()+1);return ask(`<h2>الشحن يتأجل لإمتى؟</h2><label>اليوم<input name="u" type="date" required min="${new Date().toLocaleDateString('en-CA')}" value="${d.toLocaleDateString('en-CA')}"></label>`,x=>go(()=>api.shipHold(i,x.u),'اتأجل لـ '+day(x.u)))}
     return ask(`<h2>العميل استلم؟</h2><p>هيتسجل استلام ويرفع نسبة الموظف اللي أكده.</p>`,()=>go(()=>api.resolve([c],'delivered',null,true),'اتسجل استلام'))},
