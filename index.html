@@ -67,8 +67,8 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 
 <script>
 /* ===== حط بيانات مشروع Supabase هنا. لو سبتهم فاضيين السيستم بيشتغل نسخة تجربة ===== */
-const SUPABASE_URL = '';
-const SUPABASE_KEY = '';   // الـ anon / publishable key بس. أوعى تحط هنا الـ service_role
+const SUPABASE_URL = 'https://uyfpbixvykwnnpzbeqor.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_fY2Q12q_ctal2kExLxyYFA_dQ22xiVG';   // الـ anon / publishable key بس. أوعى تحط هنا الـ service_role
 /* ================================================================================ */
 </script>
 <script>
@@ -152,7 +152,7 @@ function demoApi(){
 
 /* ---------- النسخة الحقيقية على Supabase ---------- */
 async function realApi(){
-  await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';s.onload=ok;s.onerror=()=>no(new Error('النت فاصل، جرّب تاني'));document.head.append(s)});
+  await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js';s.onload=ok;s.onerror=()=>no(new Error('النت فاصل، جرّب تاني'));document.head.append(s)});
   const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
   const un=({data,error})=>{if(error)throw new Error(/fetch/i.test(error.message)?'النت فاصل، جرّب تاني':error.message);return data},rpc=async(f,a)=>un(await sb.rpc(f,a));
   return{
