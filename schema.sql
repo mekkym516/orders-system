@@ -12,7 +12,8 @@ create table public.members (
 create table public.settings (
   id int primary key default 1 check (id = 1),
   rate_window int not null default 100 check (rate_window between 10 and 1000),
-  levels jsonb not null
+  levels jsonb not null,
+  ship_levels jsonb not null default '[{"name":"برونزي","min_rate":0,"min_delivered":0,"pay":5},{"name":"فضي","min_rate":80,"min_delivered":0,"pay":10},{"name":"ذهبي","min_rate":90,"min_delivered":0,"pay":20}]'   -- لفلات موظف الشحن وأسعارها
 );
 -- pay = فلوس الموظف على كل أوردر يتعمله بوليصة. min_rate = أقل نسبة تأكيد. بيتغيروا من شاشة اللفلات.
 insert into public.settings(levels) values ('[
@@ -52,7 +53,10 @@ create table public.orders (
   items text,
   missed boolean not null default false,
   ship_ready_at timestamptz,                  -- موظف الشحن داس "اشحن" فراح لصفحة التجهيز
-  cancel_note text,                           -- سبب الإلغاء اللي كتبه موظف الشحن     -- جه من الطلبات المفقودة في إيزي أوردر
+  cancel_note text,                           -- سبب الإلغاء اللي كتبه موظف الشحن
+  shipper_id uuid references public.members(id),  -- موظف الشحن اللي داس "اشحن"
+  ship_commission numeric(12,2),              -- فلوس موظف الشحن، بتنزل لما العميل يستلم
+  ship_payout_id uuid,                        -- اتحاسب عليها في أنهي حساب     -- جه من الطلبات المفقودة في إيزي أوردر
   ext_id text unique,                        -- رقم الأوردر الداخلي في إيزي أوردر، بيمنع التكرار
   amount numeric(12,2),
   note text,
@@ -127,12 +131,11 @@ $$ select upper(regexp_replace(translate(coalesce(t,''), '٠١٢٣٤٥٦٧٨٩',
 
 -- اللفل بيتحسب كل أسبوع لوحده. الأسبوع = من آخر مرة الموظف اتحاسب فيها.
 -- أول أسبوع برونزي، وساعة الحساب نسبة تأكيد الأسبوع بتتثبت وبتحدد لفله طول الأسبوع اللي بعده.
-create function public.level_of(p_rate numeric, p_count int) returns int
+create function public.level_of(p_rate numeric, p_count int, p_levels jsonb default null) returns int
 language plpgsql stable security definer set search_path = '' as $$
-declare s public.settings; l jsonb; i int := 0; r int := 0;
+declare l jsonb; i int := 0; r int := 0;
 begin
-  select * into s from public.settings where id = 1;
-  for l in select * from jsonb_array_elements(s.levels) loop
+  for l in select * from jsonb_array_elements(coalesce(p_levels, (select levels from public.settings where id = 1))) loop
     if i > 0 and p_rate >= (l->>'min_rate')::numeric and p_count >= (l->>'min_delivered')::int then r := i; end if;
     i := i + 1;
   end loop;
@@ -145,6 +148,14 @@ language plpgsql stable security definer set search_path = '' as $$
 declare since timestamptz;
 begin
   select max(created_at) into since from public.payouts where employee_id = p;
+  if (select role from public.members where id = p) = 'shipper' then
+    -- موظف الشحن: نسبة التسليم من شحناته اللي اتقفلت الأسبوع ده
+    select round(100.0 * count(*) filter (where o.status = 'delivered') / nullif(count(*), 0), 1) into rate
+      from public.orders o where o.shipper_id = p and o.resolved_at > coalesce(since, '-infinity')
+        and (o.status = 'delivered' or (o.status = 'returned' and o.counted));
+    select count(*) into billed from public.orders o where o.shipper_id = p and o.ship_commission is not null and o.ship_payout_id is null;
+    return;
+  end if;
   select round(100.0 * count(*) filter (where o.status <> 'cancelled') / nullif(count(*), 0), 1) into rate
     from public.orders o where o.employee_id = p and o.created_at > coalesce(since, '-infinity')
       and o.status in ('confirmed','shipped','delivered','returned','cancelled') and not (o.missed and o.status = 'cancelled');
@@ -155,15 +166,16 @@ end $$;
 create function public.emp_level(p uuid, out rate numeric, out delivered int, out lvl int, out pay numeric,
   out prev_rate numeric, out next_lvl int)
 language plpgsql stable security definer set search_path = '' as $$
-declare s public.settings; w record;
+declare s public.settings; w record; lv jsonb;
 begin
   select * into s from public.settings where id = 1;
+  lv := case when (select role from public.members where id = p) = 'shipper' then s.ship_levels else s.levels end;
   select * into w from public.week_stat(p);
   rate := w.rate; delivered := w.billed;
   select x.week_rate, x.lvl into prev_rate, lvl from public.payouts x where x.employee_id = p order by x.created_at desc limit 1;
-  lvl := least(greatest(coalesce(lvl, 0), 0), jsonb_array_length(s.levels) - 1);
-  pay := (s.levels->lvl->>'pay')::numeric;
-  next_lvl := public.level_of(rate, delivered);
+  lvl := least(greatest(coalesce(lvl, 0), 0), jsonb_array_length(lv) - 1);
+  pay := (lv->lvl->>'pay')::numeric;
+  next_lvl := public.level_of(rate, delivered, lv);
 end $$;
 
 -- أرقام الفريق. الموظف بيشوف ترتيب زمايله، من غير فلوسهم.
@@ -184,10 +196,12 @@ language sql stable security definer set search_path = '' as $$
     count(o.id) filter (where o.status = 'returned' and not o.counted),
     count(o.id) filter (where o.status = 'cancelled'),
     e.rate, e.lvl, e.pay, e.delivered, e.prev_rate, e.next_lvl,
-    case when m.id = auth.uid() or public.is_admin()
-      then count(o.id) filter (where o.commission is not null and o.payout_id is null) end,
-    case when m.id = auth.uid() or public.is_admin()
-      then coalesce(sum(o.commission) filter (where o.commission is not null and o.payout_id is null), 0) end
+    case when not (m.id = auth.uid() or public.is_admin()) then null
+      when m.role = 'shipper' then (select count(*) from public.orders x where x.shipper_id = m.id and x.ship_commission is not null and x.ship_payout_id is null)
+      else count(o.id) filter (where o.commission is not null and o.payout_id is null) end,
+    case when not (m.id = auth.uid() or public.is_admin()) then null
+      when m.role = 'shipper' then (select coalesce(sum(x.ship_commission), 0) from public.orders x where x.shipper_id = m.id and x.ship_commission is not null and x.ship_payout_id is null)
+      else coalesce(sum(o.commission) filter (where o.commission is not null and o.payout_id is null), 0) end
   from public.members m
   left join public.orders o on o.employee_id = m.id
   cross join lateral public.emp_level(m.id) e
@@ -463,22 +477,35 @@ end $$;
 -- p_expected: المبلغ اللي المدير شايفه قدامه، عشان لو اتغير في نفس اللحظة ميدفعش رقم غلط
 create function public.pay_employee(p_employee uuid, p_expected numeric, p_adjust numeric default 0, p_note text default null)
 returns void language plpgsql security definer set search_path = '' as $$
-declare c int; s numeric; pid uuid; w record;
+declare c int; s numeric; pid uuid; w record; shp boolean; lv jsonb;
 begin
   perform public.need_admin();
   perform 1 from public.members where id = p_employee for update;
-  perform 1 from public.orders where employee_id = p_employee and commission is not null and payout_id is null for update;
-  select count(*), coalesce(sum(commission), 0) into c, s from public.orders
-    where employee_id = p_employee and commission is not null and payout_id is null;
+  shp := (select role from public.members where id = p_employee) = 'shipper';
+  lv := (select case when shp then ship_levels else levels end from public.settings where id = 1);
+  if shp then
+    perform 1 from public.orders where shipper_id = p_employee and ship_commission is not null and ship_payout_id is null for update;
+    select count(*), coalesce(sum(ship_commission), 0) into c, s from public.orders
+      where shipper_id = p_employee and ship_commission is not null and ship_payout_id is null;
+  else
+    perform 1 from public.orders where employee_id = p_employee and commission is not null and payout_id is null for update;
+    select count(*), coalesce(sum(commission), 0) into c, s from public.orders
+      where employee_id = p_employee and commission is not null and payout_id is null;
+  end if;
   if s <> p_expected then raise exception 'الحساب اتغير، راجع الرقم الجديد'; end if;
   if c = 0 and coalesce(p_adjust, 0) = 0 then raise exception 'مفيش حاجة تتحاسب عليها'; end if;
   if s + coalesce(p_adjust, 0) < 0 then raise exception 'الخصم أكبر من الحساب'; end if;
   select * into w from public.week_stat(p_employee);
   insert into public.payouts(employee_id, orders_count, orders_sum, adjust, total, note, week_rate, lvl)
-    values (p_employee, c, s, coalesce(p_adjust, 0), s + coalesce(p_adjust, 0), p_note, w.rate, public.level_of(w.rate, w.billed))
+    values (p_employee, c, s, coalesce(p_adjust, 0), s + coalesce(p_adjust, 0), p_note, w.rate, public.level_of(w.rate, w.billed, lv))
     returning id into pid;
-  update public.orders set payout_id = pid
-    where employee_id = p_employee and commission is not null and payout_id is null;
+  if shp then
+    update public.orders set ship_payout_id = pid
+      where shipper_id = p_employee and ship_commission is not null and ship_payout_id is null;
+  else
+    update public.orders set payout_id = pid
+      where employee_id = p_employee and commission is not null and payout_id is null;
+  end if;
 end $$;
 
 create function public.set_member(p_id uuid, p_active boolean) returns void
@@ -501,6 +528,21 @@ begin
       or coalesce((l->>'min_delivered')::int, -1) < 0 then raise exception 'راجع أرقام اللفلات'; end if;
   end loop;
   update public.settings set levels = p_levels, rate_window = p_window where id = 1;
+end $$;
+
+-- لفلات موظف الشحن: نسبة التسليم وسعر الشحنة اللي اتسلمت
+create function public.save_ship_levels(p_levels jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare l jsonb;
+begin
+  perform public.need_admin();
+  if jsonb_typeof(p_levels) <> 'array' or jsonb_array_length(p_levels) < 1 then raise exception 'لازم لفل واحد على الأقل'; end if;
+  for l in select * from jsonb_array_elements(p_levels) loop
+    if coalesce(trim(l->>'name'), '') = '' or coalesce((l->>'pay')::numeric, -1) < 0
+      or coalesce((l->>'min_rate')::numeric, -1) not between 0 and 100
+      or coalesce((l->>'min_delivered')::int, -1) < 0 then raise exception 'راجع أرقام اللفلات'; end if;
+  end loop;
+  update public.settings set ship_levels = p_levels where id = 1;
 end $$;
 
 -- سكرينات محادثات الواتساب مع العميل
@@ -551,7 +593,8 @@ create function public.ship_ready(p_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   perform public.need_ship();
-  update public.orders set ship_ready_at = now(), postponed_until = null
+  update public.orders set ship_ready_at = now(), postponed_until = null,
+    shipper_id = case when public.is_shipper() then auth.uid() end
   where id = p_id and status = 'confirmed' and ship_ready_at is null;
   if not found then raise exception 'الأوردر ده اتغيرت حالته'; end if;
 end $$;
@@ -622,6 +665,12 @@ begin
   -- أي أوردر اتعمله بوليصة بقى في التجهيز، واللي رجع للمكالمات من غير بوليصة بيطلع منه
   if new.code is not null and new.ship_ready_at is null then new.ship_ready_at := now();
   elsif new.code is null and new.status in ('new','no_answer','postponed','cancelled') then new.ship_ready_at := null; end if;
+  -- موظف الشحن بياخد فلوسه لما العميل يستلم
+  if new.ship_payout_id is null then
+    if new.status = 'delivered' and new.shipper_id is not null then
+      if new.ship_commission is null then new.ship_commission := (select e.pay from public.emp_level(new.shipper_id) e); end if;
+    else new.ship_commission := null; end if;
+  end if;
   if new.payout_id is not null then return new; end if;   -- اتحاسب خلاص
   if new.code is null or new.status = 'cancelled' then
     new.commission := null;   -- البوليصة اتشالت أو العميل لغى قبل الشحن: مش أوردر مؤكد
@@ -646,7 +695,7 @@ create policy r on public.settings for select to authenticated using (public.is_
 create policy r on public.shifts   for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()));
 create policy r on public.payouts  for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()));
 create policy r on public.order_shots for select to authenticated using (public.can_see_order(order_id));
-create policy r on public.orders   for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()) or public.ship_visible(status, resolved_at));
+create policy r on public.orders   for select to authenticated using (public.is_admin() or (employee_id = auth.uid() and public.is_active()) or public.ship_visible(status, resolved_at) or (shipper_id = auth.uid() and public.is_active()));
 
 revoke all on public.members, public.settings, public.shifts, public.payouts, public.orders, public.order_shots from anon, authenticated;
 grant select on public.members, public.settings, public.shifts, public.payouts, public.orders, public.order_shots to authenticated;
@@ -658,7 +707,7 @@ grant execute on function
   public.bosta_retry(uuid), public.edit_order(uuid,text,text,text,text,numeric,text,text,jsonb), public.set_waybill(uuid,text), public.clear_waybill(uuid),
   public.set_packed(uuid[],boolean), public.hand_over(uuid[]), public.undo_hand_over(uuid), public.resolve_codes(text[],text,text,boolean), public.undo_resolve(uuid),
   public.delete_order(uuid), public.pay_employee(uuid,numeric,numeric,text), public.set_member(uuid,boolean),
-  public.save_levels(jsonb,int), public.can_see_order(uuid), public.is_shipper(), public.ship_visible(text,timestamptz), public.ship_now(uuid,text), public.ship_hold(uuid,date), public.ship_cancel(uuid,text), public.ship_ready(uuid), public.set_role(uuid,text), public.folder_order(text), public.add_shot(uuid,text), public.del_shot(uuid), public.queue_count(), public.take_next(), public.assign_order(uuid,uuid)
+  public.save_levels(jsonb,int), public.save_ship_levels(jsonb), public.can_see_order(uuid), public.is_shipper(), public.ship_visible(text,timestamptz), public.ship_now(uuid,text), public.ship_hold(uuid,date), public.ship_cancel(uuid,text), public.ship_ready(uuid), public.set_role(uuid,text), public.folder_order(text), public.add_shot(uuid,text), public.del_shot(uuid), public.queue_count(), public.take_next(), public.assign_order(uuid,uuid)
 to authenticated;
 grant execute on function public.import_missed(jsonb) to authenticated;
 grant execute on function public.ingest_order(text,text,text,text,text,text,numeric,text) to service_role;
