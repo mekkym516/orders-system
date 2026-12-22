@@ -100,7 +100,7 @@ Deno.serve(async (req) => {
       return await hook(b);
     }
     const auth = req.headers.get("authorization") || "";
-    const needAdmin = b.action === "ship" || b.action === "awb";
+    const needAdmin = ["ship", "awb", "locations", "pickup"].includes(b.action);
     let allowed = false;
     // الشحن وطباعة البوالص: المدير أو موظف الشحن
     try {
@@ -130,6 +130,34 @@ Deno.serve(async (req) => {
       const x = r.d?.data, pdf = typeof x === "string" ? x : x?.awb ?? x?.data;
       if (!r.ok || typeof pdf !== "string") return json({ error: "بوسطة مرجعتش البوالص: " + (r.d?.message || r.status) });
       return json({ data: pdf });
+    }
+    // أماكن الاستلام المتسجلة في حساب بوسطة
+    if (b.action === "locations") {
+      const r = await bosta("GET", "/pickup-locations");
+      if (!r.ok) return json({ error: "بوسطة مرجعتش أماكن الاستلام: " + (r.d?.message || r.status) });
+      const l = Array.isArray(r.d?.data) ? r.d.data : r.d?.data?.list ?? r.d?.data?.pickupLocations ?? r.d?.data?.locations ?? [];
+      return json({ data: l.map((x) => {
+        const a = x.address || {}, c = (x.contacts || x.contactPersons || [])[0] || x.contactPerson || {};
+        return { id: x._id || x.id, name: x.locationName || x.name || a.firstLine || "مكان الاستلام", def: !!(x.isDefault || x.default),
+          addr: [a.city?.nameAr || a.city?.name || (typeof a.city === "string" ? a.city : ""), a.zone?.nameAr || a.zone?.name || a.district?.nameAr || a.district?.name || "", a.firstLine || ""].filter(Boolean).join("، "),
+          contact: { name: c.name || "", phone: c.phone || "" } };
+      }).filter((x) => x.id) });
+    }
+    // طلب مندوب يستلم الشحنات
+    if (b.action === "pickup") {
+      const slots = ["10:00 to 13:00", "13:00 to 16:00"];
+      const n = Math.floor(Number(b.parcels));
+      if (!b.location || !/^\d{4}-\d{2}-\d{2}$/.test(String(b.date)) || !slots.includes(b.slot)) return json({ error: "اختار المكان واليوم والميعاد" });
+      if (!String(b.name || "").trim() || phone(b.phone).length < 10) return json({ error: "اكتب اسم وتليفون اللي هيسلّم المندوب" });
+      if (!(n >= 1 && n <= 1000)) return json({ error: "عدد الشحنات غلط" });
+      const r = await bosta("POST", "/pickups", {
+        businessLocationId: String(b.location), scheduledDate: b.date, scheduledTimeSlot: b.slot,
+        contactPerson: { name: String(b.name).trim().slice(0, 80), phone: phone(b.phone) },
+        numberOfParcels: n, notes: String(b.notes || "").slice(0, 300) || undefined,
+      });
+      if (!r.ok) return json({ error: "بوسطة رفضت طلب المندوب: " + (r.d?.message || r.status) });
+      const d = r.d?.data ?? r.d ?? {};
+      return json({ data: { id: d._id || d.id || null, no: d.puid || d.pickupId || d._id || null } });
     }
     return json({ error: "unknown action" }, 400);
   } catch (e) {

@@ -50,7 +50,9 @@ create table public.orders (
   city text,
   address text,
   items text,
-  missed boolean not null default false,     -- جه من الطلبات المفقودة في إيزي أوردر
+  missed boolean not null default false,
+  ship_ready_at timestamptz,                  -- موظف الشحن داس "اشحن" فراح لصفحة التجهيز
+  cancel_note text,                           -- سبب الإلغاء اللي كتبه موظف الشحن     -- جه من الطلبات المفقودة في إيزي أوردر
   ext_id text unique,                        -- رقم الأوردر الداخلي في إيزي أوردر، بيمنع التكرار
   amount numeric(12,2),
   note text,
@@ -544,13 +546,25 @@ begin
 end $$;
 
 -- قبل الشحن بيبقى "لغى قبل الشحن"، وبعده بيبقى إلغاء بعد الشحن ويتحسب على الموظف
-create function public.ship_cancel(p_id uuid) returns void
+-- اشحن: الأوردر بيروح لصفحة التجهيز، والبوليصة بتتعمل من هناك
+create function public.ship_ready(p_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   perform public.need_ship();
+  update public.orders set ship_ready_at = now(), postponed_until = null
+  where id = p_id and status = 'confirmed' and ship_ready_at is null;
+  if not found then raise exception 'الأوردر ده اتغيرت حالته'; end if;
+end $$;
+
+-- الإلغاء لازم يتكتب سببه
+create function public.ship_cancel(p_id uuid, p_reason text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.need_ship();
+  if length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'اكتب سبب الإلغاء'; end if;
   update public.orders set
     status = case when status = 'confirmed' then 'cancelled' else 'returned' end,
-    packed_at = null, postponed_until = null,
+    packed_at = null, postponed_until = null, cancel_note = left(trim(p_reason), 300),
     resolved_at = case when status = 'shipped' then now() end,
     return_reason = case when status = 'shipped' then 'العميل لغى بعد الشحن' end, counted = true
   where id = p_id and status in ('confirmed','shipped');
@@ -605,6 +619,9 @@ create policy chats_del on storage.objects for delete to authenticated
 create function public.credit_on_waybill() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  -- أي أوردر اتعمله بوليصة بقى في التجهيز، واللي رجع للمكالمات من غير بوليصة بيطلع منه
+  if new.code is not null and new.ship_ready_at is null then new.ship_ready_at := now();
+  elsif new.code is null and new.status in ('new','no_answer','postponed','cancelled') then new.ship_ready_at := null; end if;
   if new.payout_id is not null then return new; end if;   -- اتحاسب خلاص
   if new.code is null or new.status = 'cancelled' then
     new.commission := null;   -- البوليصة اتشالت أو العميل لغى قبل الشحن: مش أوردر مؤكد
@@ -641,7 +658,7 @@ grant execute on function
   public.bosta_retry(uuid), public.edit_order(uuid,text,text,text,text,numeric,text,text,jsonb), public.set_waybill(uuid,text), public.clear_waybill(uuid),
   public.set_packed(uuid[],boolean), public.hand_over(uuid[]), public.undo_hand_over(uuid), public.resolve_codes(text[],text,text,boolean), public.undo_resolve(uuid),
   public.delete_order(uuid), public.pay_employee(uuid,numeric,numeric,text), public.set_member(uuid,boolean),
-  public.save_levels(jsonb,int), public.can_see_order(uuid), public.is_shipper(), public.ship_visible(text,timestamptz), public.ship_now(uuid,text), public.ship_hold(uuid,date), public.ship_cancel(uuid), public.set_role(uuid,text), public.folder_order(text), public.add_shot(uuid,text), public.del_shot(uuid), public.queue_count(), public.take_next(), public.assign_order(uuid,uuid)
+  public.save_levels(jsonb,int), public.can_see_order(uuid), public.is_shipper(), public.ship_visible(text,timestamptz), public.ship_now(uuid,text), public.ship_hold(uuid,date), public.ship_cancel(uuid,text), public.ship_ready(uuid), public.set_role(uuid,text), public.folder_order(text), public.add_shot(uuid,text), public.del_shot(uuid), public.queue_count(), public.take_next(), public.assign_order(uuid,uuid)
 to authenticated;
 grant execute on function public.import_missed(jsonb) to authenticated;
 grant execute on function public.ingest_order(text,text,text,text,text,text,numeric,text) to service_role;
