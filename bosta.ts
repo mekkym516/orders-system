@@ -53,7 +53,8 @@ export function payload(o) {
     notes: o.note || "",
     businessReference: o.order_no,
     dropOffAddress: { city: a.city, districtId: a.district_id, firstLine: o.address },
-    receiver: { firstName: name[0], lastName: name.slice(1).join(" ") || "-", phone: phone(o.phone) },
+    receiver: { firstName: name[0], lastName: name.slice(1).join(" ") || "-", phone: phone(o.phone), ...(a.phone2 && phone(a.phone2) ? { secondPhone: phone(a.phone2) } : {}) },
+    allowToOpenPackage: a.open === true,
   };
 }
 const phone = (p) => String(p || "").replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\D/g, "").replace(/^(00)?20(?=1)/, "0");
