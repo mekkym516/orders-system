@@ -159,6 +159,24 @@ Deno.serve(async (req) => {
       const d = r.d?.data ?? r.d ?? {};
       return json({ data: { id: d._id || d.id || null, no: d.puid || d.pickupId || d._id || null } });
     }
+    // نسبة استلام العميل عند بوسطة كلها (نفس اللي بيظهر في لوحة بوسطة وإنت بتعمل شحنة)
+    if (b.action === "rank") {
+      const list = [...new Set((b.phones || []).map(phone).filter((x) => /^01\d{9}$/.test(x)))].slice(0, 40);
+      const out = [];
+      for (let i = 0; i < list.length; i += 5) {
+        out.push(...await Promise.all(list.slice(i, i + 5).map(async (p) => {
+          const r = await bosta("GET", `/consignee/ranking?phone=${encodeURIComponent(p)}&includeRejectedDeliveries=true`);
+          if (!r.ok) return { phone: p, error: r.d?.message || String(r.status) };
+          const d = r.d?.data ?? r.d ?? {}, k = d.consigneRanking ?? d.consigneeRanking ?? d.ranking ?? d;
+          const rate = k?.deliverySuccessRate ?? k?.successRate ?? null;
+          const num = (x) => (x == null || x === "" || isNaN(+x) ? null : +x);
+          return { phone: p, rate: num(rate), level: k?.level ?? k?.rank ?? k?.consigneeRatingLevel ?? null,
+            total: num(k?.totalDeliveries ?? k?.total ?? k?.numberOfDeliveries ?? k?.totalOrders),
+            keys: b.debug ? JSON.stringify(r.d).slice(0, 600) : undefined };
+        })));
+      }
+      return json({ data: out });
+    }
     return json({ error: "unknown action" }, 400);
   } catch (e) {
     console.error(e);
