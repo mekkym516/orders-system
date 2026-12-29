@@ -17,7 +17,8 @@ self.addEventListener('push', e => {
   try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'أوردر جديد', {
     body: d.body || '', tag: d.tag || 'orders', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png',
-    vibrate: [200, 100, 200, 100, 400], data: { url: self.registration.scope },
+    requireInteraction: true, silent: false,
+    vibrate: [800, 200, 800, 200, 800, 200, 1200], data: { url: self.registration.scope },
   }));
 });
 self.addEventListener('notificationclick', e => {
