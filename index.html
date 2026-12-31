@@ -63,6 +63,7 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 @media(max-width:760px){.six{grid-template-columns:repeat(4,minmax(0,1fr))}.kpi{grid-template-columns:1fr 1fr}.kpi .zone .num{font-size:20px}.hd{display:none}.ord{grid-template-columns:1fr 1fr}.ord>:first-child:not(:only-child){grid-column:1/-1}.ord .row{grid-column:1/-1;justify-content:flex-start}.prep>:nth-child(2){grid-column:1/-1}.lv{grid-template-columns:repeat(3,1fr)}.lv label:first-child{grid-column:1/3}.lv button{grid-column:3;grid-row:1}.rank{grid-template-columns:38px minmax(0,1fr) 56px}.rank .track{grid-column:1/-1;grid-row:2}.ord .row{position:relative}.more{position:static}.more>div{inset-inline-end:0}.paytb thead{display:none}.paytb tr{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--line);padding-block:8px}.paytb td{border:0;padding:4px}}
 .outc{background:#d92d20;color:#fff;font-weight:700;border-radius:8px;padding:8px 12px;margin-bottom:8px}.outc.ok{background:#1f7a4d}.outn{display:block;margin-top:4px;background:#d92d20;color:#fff;border-radius:999px;padding:2px 8px;font-size:.8rem;font-weight:700}.pday>div{display:flex;gap:8px}.pday label{flex:1;margin:0;position:relative}.pday input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}.pday span{display:grid;place-items:center;gap:2px;padding:12px 4px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink)}.pday i{font-style:normal;font-size:14px;opacity:.75}.pday input:checked+span{background:var(--btn,#b0631f);border-color:var(--btn,#b0631f);color:#fff}.pday input:focus-visible+span{outline:3px solid var(--acc);outline-offset:2px}
 #bg{margin-top:8px;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--line)}#bg[hidden]{display:none}#bg.ok{color:var(--ok)}#bg.warn{border:2px solid var(--bad);color:var(--bad)}#bg button{min-height:42px}
+.aw{grid-column:1/-1;border:2px solid var(--bad);color:var(--bad);border-radius:12px;padding:10px 12px;font-weight:700}#bg:empty{display:none}#bg span,#bg>b{flex-basis:100%}#bg>b{color:var(--ink);font-size:1.05em}#bg button{flex:1 1 42%;border-width:2px;white-space:normal;padding:8px 10px;color:var(--ink)}#bg.ok button:first-of-type{background:var(--btn);border-color:var(--btn);color:#fff}
 </style><script>try{const t=localStorage.getItem('orders-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch{}</script>
 </head><body class="auth">
 <div class="shell" id="shell">
@@ -348,7 +349,7 @@ const V={
     <section><h2>ترتيب الفريق</h2>${rank(s.role)}</section>`},
   async ship(){
     const all=await api.orders({ship:1,limit:1000}),today=new Date().toLocaleDateString('en-CA');
-    const g={ready:all.filter(o=>o.status==='confirmed'&&!held(o)&&!o.ship_ready_at&&!missed(o).no.length),noans:all.filter(o=>o.status==='confirmed'&&!held(o)&&!o.ship_ready_at&&missed(o).no.length),prep:all.filter(o=>o.status==='confirmed'&&!held(o)&&o.ship_ready_at),hold:all.filter(o=>['confirmed','shipped'].includes(o.status)&&held(o)),way:all.filter(o=>o.status==='shipped'&&!held(o)).sort((a,b)=>needCall(b)-needCall(a)||outNow(b)-outNow(a)),done:all.filter(o=>['delivered','returned'].includes(o.status))};
+    S.shipL=all.filter(o=>o.status==='confirmed'&&!o.code);const g={ready:all.filter(o=>o.status==='confirmed'&&!held(o)&&!o.ship_ready_at&&!missed(o).no.length),noans:all.filter(o=>o.status==='confirmed'&&!held(o)&&!o.ship_ready_at&&missed(o).no.length),prep:all.filter(o=>o.status==='confirmed'&&!held(o)&&o.ship_ready_at),hold:all.filter(o=>['confirmed','shipped'].includes(o.status)&&held(o)),way:all.filter(o=>o.status==='shipped'&&!held(o)).sort((a,b)=>needCall(b)-needCall(a)||outNow(b)-outNow(a)),done:all.filter(o=>['delivered','returned'].includes(o.status))};
     const n={ready:'جاهز للشحن',noans:'مردش',prep:'في التجهيز',hold:'متأجل',way:'في الطريق',done:'خلص آخر 3 أيام'},l=g[S.sf]||g.ready;
     return `<div class="steps" role="group" aria-label="الأوردرات">${Object.keys(n).map(k=>`<button data-a="sf" data-id="${k}" aria-pressed="${(S.sf||'ready')===k}" class="${(S.sf||'ready')===k?'go':''}"><span class="num">${g[k].length}</span> ${n[k]}${k==='way'&&g.way.some(needCall)?`<span class="outn">كلم ${g.way.filter(needCall).length} النهارده</span>`:''}</button>`).join('')}</div>
     <section>${l.map(shipCard).join('')||'<p class="soft">مفيش أوردرات هنا.</p>'}</section>`},
@@ -495,52 +496,87 @@ const vow=(a,b)=>{const[x,y]=a.length<b.length?[a,b]:[b,a];return x.length>3&&y.
 const geq=(a,b)=>a===b?1:plain(a)&&plain(b)&&(a.length>4&&b.length>4&&ged(a,b)===1||vow(a,b))?.65:0;
 function gfind(d,a,W,M){let best=0;
   for(let i=0;i+d.length<=a.length;i++){let s=0,mx=0,real=0,j=0;
-    for(;j<d.length;j++){const e=geq(d[j],a[i+j]);if(!e)break;const n=NUM.test(d[j]),g=GP.test(d[j]),w=e*(n?.8:g?.3:W&&W[d[j]]||1);s+=w;mx=Math.max(mx,w);if(!n&&!g)real+=e}
+    for(;j<d.length;j++){let e=geq(d[j],a[i+j]);if(!e&&j&&plain(d[j])&&plain(a[i+j])&&d[j].length>3&&a[i+j].length>2&&d[j][0]===a[i+j][0]&&ged(d[j],a[i+j])===1)e=.5;if(!e&&j&&d[j].length===3&&a[i+j].length===3&&d[j].slice(0,2)===a[i+j].slice(0,2))e=.5;if(!e)break;const n=NUM.test(d[j]),g=GP.test(d[j]),w=e*(n?.8:g?.3:W&&W[d[j]]||1);s+=w;mx=Math.max(mx,w);if(!n&&!g)real+=e}
     if(j<d.length||M&&real<=1&&d.some((w,k)=>plain(w)&&M.has(i+k)))continue;const two=real>=1.6;s=Math.max(mx,two?1:0)+.35*(s-mx)+(two?.25:0);
-    const p=a[i-1]||'',g=NUM.test(p)?a[i-2]||'':p;best=Math.max(best,s*(GX.test(g)?.25:GP.test(p)?1.15:1))}
+    const p=a[i-1]||'';best=Math.max(best,s*(GX.test(p)?.25:GP.test(p)?1.15:1))}
   return best}
 function gprep(cities,ds){const CN=new Set(cities.flatMap(c=>[c.ar,c.alias].filter(Boolean).map(gk))),l=[];
   for(const c of cities)for(const x of ds[c.id]||[]){const full=String(x.ar||x.name),m=full.match(/^(.*?)\s*[(（](.*?)[)）]\s*$/),nm=m?m[1]:full,z=gk(x.zone),N=new Set([gk(nm)]);
     const bits=nm.split(/\s*-\s*/);if(bits.length>1)bits.forEach((p,i)=>{const k=gk(p);if(k&&!CN.has(k)&&!(i&&k===z)&&!/^(شوارع|امتداد|مجاورات|عمارات|فيلات)$/.test(k))N.add(k)});
     if(/^من /.test(nm))nm.slice(3).split(/ حتي | الي /).forEach(p=>{const k=gk(p);if(k&&k!==z&&!CN.has(k))N.add(k)});
     const w=gk(nm).split(' '),r=w.slice(1).join(' ');if(r&&GP.test(w[0])&&!NUM.test(w[1])&&!CN.has(r))N.add(r);if(w[0]==='منطقه'&&NUM.test(w[1]))N.add('حي '+r);
-    l.push({c:c.id,id:x.id,ar:full,zone:x.zone||'',t:[...N].map(k=>k.split(' ')).filter(t=>t[0]&&!(t.length===1&&(NUM.test(t[0])||t[0].length<2||!plain(t[0])))),z,q:m?gk(m[2]):'',big:/^(مركز|مدينه)$/.test(w[0])&&gk(nm)===z,road:GX.test(w[0]),cn:CN.has(gk(nm))})}
+    l.push({c:c.id,id:x.id,ar:full,zone:x.zone||'',t:[...N].map(k=>k.split(' ')).filter(t=>t[0]&&!(t.length===1&&(NUM.test(t[0])||t[0].length<2||!plain(t[0])))),z,half:w.length===2&&/^(قديمه|جديده|قبلي|بحري|بحريه|قبليه|شرقيه|غربيه|كبري|صغري|شرق|غرب|\d+)$/.test(w[1])&&plain(w[0])&&!CN.has(w[0])?[w[0]]:null,q:m?gk(m[2]):'',big:/^(مركز|مدينه)$/.test(w[0])&&gk(nm)===z,road:GX.test(w[0]),cn:CN.has(gk(nm))})}
+  const own=new Set(l.flatMap(x=>x.t.length?[x.t[0].join(' ')]:[]));l.forEach(x=>{if(x.half&&own.has(x.half[0]))x.half=null});
   const W={};l.forEach(x=>new Set(x.t.flat()).forEach(w=>W[w]=(W[w]||0)+1));for(const k in W)W[k]=W[k]>40?.35:W[k]>12?.55:W[k]>5?.8:1;
   return{l,W,Z:[...new Set(l.flatMap(x=>[x.z,x.q]))].filter(k=>k&&!CN.has(k)).map(k=>[k,k.split(' ')]),C:cities.map(c=>[c.id,[c.ar,c.alias].filter(Boolean).map(x=>gk(x).split(' '))])}}
 // بيرجع null لو العنوان مش واضح: مبيخمّنش
-function guessArea(P,addr,cityId,typed){const al=[...gord(gt(addr)),'|',...gord(gt(typed))],zs={},M=new Set();
+function guessArea(P,addr,cityId,typed){const al=[...gord(gt(String(addr||'').replace(/(مركز|مدين[هةت]|محافظ[هة]|قري[هة]|حي|الحي|منطق[هة]|المنطق[هة])\s*[.،:\-…]+\s*/g,'$1 ').replace(/[.،,\-–/\\()\n:؛|]+/g,' zzz '))),'|',...gord(gt(typed))],zs={},M=new Set();
   // اسم من كلمتين زي "دار السلام" بيحجز كلماته، عشان "السلام" لوحدها متتحسبش منطقة تانية
   P.l.forEach(x=>{if(!cityId||x.c===cityId)x.t.forEach(t=>{if(t.filter(plain).length>1)for(let i=0;i+t.length<=al.length;i++)if(t.every((w,j)=>w===al[i+j])&&!GX.test(al[i-1]||''))t.forEach((w,j)=>M.add(i+j))})});P.Z.forEach(([k,t])=>{const s=gfind(t,al,null,M);if(s)zs[k]=s});const named=Object.keys(zs).filter(k=>zs[k]>=.8);
   const ch=new Set(P.C.filter(([,t])=>t.some(x=>gfind(x,al)>.2)).map(x=>x[0])),R=[];
-  for(const x of P.l){let n=0;x.t.forEach((t,i)=>n=Math.max(n,gfind(t,al,P.W,M)*(i?.9:1)));if(!n)continue;
+  for(const x of P.l){let n=0;x.t.forEach((t,i)=>n=Math.max(n,gfind(t,al,P.W,M)*(i?.9:1)));if(x.half)n=Math.max(n,gfind(x.half,al,P.W,M)*.7);if(!n)continue;
     const same=x.z===x.t[0]?.join(' '),z=zs[x.z]||0,q=zs[x.q]||0;let s=2*n+(same?0:1.2*z)+(z?0:1.2*q);
     if(!same&&!z&&!q)s-=x.q?1.2:.35;if(x.cn)s-=1.3;if(x.big)s-=1;if(x.road)s-=.5;if(!z&&!q&&/^منطقه (صناعيه|حره|مركزيه)/.test(x.t[0]?.join(' ')||''))s-=1;if(named.length&&!named.includes(x.z)&&!named.includes(x.q))s-=.9;
     const own=s;s+=(cityId?x.c===cityId?1.6:-.8:0)+(ch.has(x.c)?1:0);R.push({x,s,own,n,same})}
-  R.sort((a,b)=>b.s-a.s);let b=R[0];const f=b&&(b.x.big||b.same)&&R.find(r=>r!==b&&r.x.z===b.x.z&&!r.same&&!r.x.big&&r.n>=.95&&b.s-r.s<2.5);if(f){f.s=b.s+.6;b=f;R.splice(R.indexOf(f),1);R.unshift(f)}if(!b||b.own<.55||cityId&&b.x.c!==cityId&&b.own<2)return null;const o=R.find(r=>r.x.ar!==b.x.ar),gap=b.s-(o?o.s:0);
+  R.sort((a,b)=>b.s-a.s);P.last=R;P.zs1=zs;let b=R[0];const f=b&&(b.x.big||b.same)&&R.find(r=>r!==b&&r.x.z===b.x.z&&!r.same&&!r.x.big&&r.n>=.95&&b.s-r.s<2.5);if(f){f.s=b.s+.6;b=f;R.splice(R.indexOf(f),1);R.unshift(f)}if(!b||b.own<.55||cityId&&b.x.c!==cityId&&b.own<2)return null;const o=R.find(r=>r.x.ar!==b.x.ar),gap=b.s-(o?o.s:0);
   return{c:b.x.c,id:b.x.id,ar:b.x.ar,zone:b.x.zone,own:+b.own.toFixed(2),gap:+gap.toFixed(2),sure:b.own>=1.55&&gap>=.5,alt:o?.x.ar}}
-return{gprep,guessArea,gfind,gord,gt,gk}})();
+// لحد 3 مناطق ممكنة بالترتيب، عشان الموظف يسأل العميل عنهم بس. sure = العنوان نفسه بيقول الأولى بوضوح
+function topAreas(P,addr,cityId,typed){const g=guessArea(P,addr,cityId,typed),out=[],add=x=>{if(x&&out.length<3&&!out.some(o=>o.id===x.id||o.ar===x.ar))out.push({id:x.id,ar:x.ar,zone:x.zone})};
+  const L=P.last.filter(r=>!cityId||r.x.c===cityId),best=L[0]?.s;if(g)add(g);
+  L.filter(r=>r.own>=.45&&best-r.s<=2.6).forEach(r=>{if(!(r.x.cn&&out.length))add(r.x)});
+  if(g)P.l.filter(x=>x.c===g.c&&x.zone===g.zone&&x.z===x.t[0]?.join(' ')).forEach(add);
+  // العنوان فيه اسم مركز أو مدينة بس من غير منطقة
+  const zn=Object.entries(P.zs1).filter(([k,v])=>v>=.6&&k).sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
+  zn.forEach(k=>{const m=P.l.filter(x=>(!cityId||x.c===cityId)&&(x.z===k||x.q===k));m.filter(x=>gk(x.ar)===k).forEach(add);if(m.length<=3)m.forEach(add)});
+  // مفيش غير المحافظة: مناطق المدينة نفسها زي "اسيوط" و"اسيوط 02" و"مركز اسيوط"
+  if(!out.length&&!zn.some(k=>P.l.some(x=>x.z===k&&x.c===cityId))&&cityId){const c=(P.C.find(c=>c[0]===cityId)?.[1]||[]).map(t=>t.join(' '));P.l.filter(x=>x.c===cityId&&c.some(k=>{const a=gk(x.ar);return a===k||new RegExp('^(مركز|قسم|حي|مدينه) '+k+'$').test(a)||new RegExp('^'+k+' \\d+$').test(a)})).forEach(add);return{top:[],sure:false,zs:false,weak:out,zone:''}}
+  const z1=out[0]?.zone,zs=!!g&&g.own>=1.55&&(g.sure||out.every(x=>x.zone===z1));return{top:out,sure:!!g?.sure,g,zs,zone:g?.sure?'':zn[0]&&P.l.find(x=>x.z===zn[0]&&(!cityId||x.c===cityId))?.zone||''}}
+return{gprep,topAreas,gfind,gord,gt,gk}})();
 // اختيار المحافظة والمنطقة من قوايم بوسطة جوه فورم الأوردر
+const areaP=(city,ar,ds)=>(S.gp??={})[city]??=AREA.gprep([{id:city,ar}],{[city]:ds});
+const AOK=()=>{try{return JSON.parse(localStorage.getItem('orders-area-ok'))||[]}catch{return[]}};
+// العنوان بيقول منطقة والمتسجل منطقة تانية في مركز تاني؟
+const areaClash=(P,ds,addr,typed,city,did)=>{let t={top:[]};try{t=AREA.topAreas(P,addr,city,typed)}catch{}const x=ds.find(x=>x.id===did);return{t,g:t.top[0],x,bad:!!(t.zs&&x&&!t.top.some(g=>g.id===x.id||g.zone===x.zone||g.ar===x.ar))}};
+const areaNm=x=>x.ar.replace(/\s*[(（](.*?)[)）]/,'، $1');
 async function bostaPick(o){
-  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0,mine=!a.district_id,auto='';
+  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0,busy=false,block='',zf='',skip=false,okd=AOK().includes(o.id+':'+a.district_id)?a.district_id:'';
   const box=document.createElement('div');box.id='bg';box.setAttribute('role','status');box.hidden=true;d.closest('label').after(box);
   const adr=()=>$('#dlg [name="address"]')?.value||'',typed=()=>$('#dlg [name="city"]')?.value||'';
-  const say=(cl,t,g)=>{box.hidden=!t;box.className=cl;box.textContent=t;if(g){const b=document.createElement('button');b.type='button';b.textContent='اختار '+g.ar;b.onclick=()=>{q.value='';fill(g.id);mine=false;auto='';hint()};box.append(b)}};
-  // بيقرا العنوان ويقترح المنطقة. الموظف هو اللي بيأكد، ولو العنوان مش واضح مبنخمّنش
-  const hint=()=>{if(!ds.length||!c.value)return say('','');let g=null;try{g=AREA.guessArea((S.gp??={})[c.value]??=AREA.gprep([{id:c.value,ar:c.selectedOptions[0]?.textContent||''}],{[c.value]:ds}),adr(),c.value,typed())}catch{}
-    if(mine&&(!d.value||d.value===auto)){if(g?.sure){q.value='';fill(g.id);auto=g.id;return say('ok','📍 مقترحة من العنوان، راجعها مع العميل')}if(auto){auto='';fill()}
-      return g?say('maybe','مش متأكد من العنوان. ممكن تكون:',g):say('ask',adr().trim()?'العنوان مش موضح المنطقة. اسأل العميل: حضرتك في أنهي منطقة؟':'')}
-    const x=ds.find(x=>x.id===d.value);if(g?.sure&&x&&x.id!==g.id&&x.zone!==g.zone)return say('warn',`⚠️ العنوان مكتوب فيه ${g.ar}، والمختار ${x.ar}. راجع العميل`,g);say('','')};
-  const fill=(keep)=>{const k=norm(q.value),l=ds.filter(x=>!k||norm(x.ar+x.name+x.zone).includes(k));d.innerHTML=(k&&l.length?'':'<option value="">اختار المنطقة</option>')+l.map(x=>`<option value="${h(x.id)}">${h(x.ar)}${x.zone&&x.zone!==x.ar?' · '+h(x.zone):''}</option>`).join('');if(keep&&l.some(x=>x.id===keep))d.value=keep};
-  const load=async keep=>{const n=++req;ds=[];fill();if(!c.value)return;d.disabled=true;try{const r=S.ds[c.value]??=await api.bosta('districts',{city:c.value});if(n!==req)return;ds=r;fill(keep);hint()}catch(e){m.textContent=e.message}finally{if(n===req)d.disabled=false}};
-  S.ds??={};if(a.city_id){c.innerHTML=`<option value="${h(a.city_id)}" data-n="${h(a.city)}">${h(o.city||a.city)}</option>`;d.innerHTML=`<option value="${h(a.district_id)}">${h(a.district)}</option>`}
-  c.onchange=()=>{q.value='';mine=true;auto='';load()};q.oninput=()=>{fill(d.value);if(q.value.trim())say('','')};d.onchange=()=>{mine=!d.value;auto='';hint()};
-  let tm;$('#dlg [name="address"]')?.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>{if(d.isConnected&&!q.value.trim())hint()},700)});
+  const say=(cl,t,...bs)=>{box.hidden=!t;box.className=cl;box.innerHTML='';t.split('\n').forEach((x,i)=>{const p=document.createElement(i?'b':'span');p.textContent=x;box.append(p)});block=cl==='warn'?t:'';bs.forEach(([l,f])=>{const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>{f();hint()};box.append(b)})};
+  const take=id=>{q.value='';zf='';fill(id)},ack=()=>{okd=d.value;try{setPref('orders-area-ok',JSON.stringify([...AOK(),o.id+':'+d.value].slice(-300)))}catch{}};
   // المحافظة مكتوبة وسط كلام تاني زي "القاهره مدينه السلام" أو Giza Governorate
-  const cityIn=t=>{const w=AREA.gord(AREA.gt(t)),l=S.cities.map(x=>[x,Math.max(...[x.ar,x.name].map(k=>k?AREA.gfind(AREA.gk(k).split(' '),w):0))]).filter(x=>x[1]>=.6).sort((a,b)=>b[1]-a[1]);return l.length===1||l.length&&l[0][1]>l[1][1]?l[0][0]:null};
+  const cityIn=t=>{const w=AREA.gord(AREA.gt(t)),l=(S.cities||[]).map(x=>[x,Math.max(...[x.ar,x.name].map(k=>k?AREA.gfind(AREA.gk(k).split(' '),w):0))]).filter(x=>x[1]>=.6).sort((a,b)=>b[1]-a[1]);return l.length===1||l.length&&l[0][1]>l[1][1]?l[0][0]:null};
+  // السيستم مبيختارش المنطقة لوحده أبدًا: بيقول رأيه، والموظف هو اللي يدوس بعد ما يراجع العميل
+  const hint=()=>{if(busy||!c.value||!ds.length)return say('','');const name=c.selectedOptions[0]?.textContent||'';
+    const gov=cityIn((adr().match(/محافظ[هة]\s+\S+(?:\s+\S+)?/)||[''])[0])||cityIn(typed());
+    if(gov&&gov.id!==c.value&&okd!==(d.value||'x'))return say('warn',`⚠️ مكتوب محافظة ${gov.ar}، والمختار ${name}.`,['اختار '+gov.ar,()=>{c.value=gov.id;q.value='';load()}],...(d.value?[['لأ، العميل أكد '+name,ack]]:[]));
+    const{t,g,x,bad}=areaClash(areaP(c.value,name,ds),ds,adr(),typed(),c.value,d.value);
+    if(d.value){if(bad&&okd!==d.value)return say('warn',`⚠️ العنوان مكتوب فيه ${areaNm(g)}، والمختار ${areaNm(x)}\nاسأل العميل: «حضرتك في ${areaNm(g)} ولا ${areaNm(x)}؟»`,['اختار '+g.ar,()=>take(g.id)],['العميل أكد '+x.ar,ack]);return say('ok',a.district_id===d.value?'':'✓ اتأكد من العميل إنها '+(x?.ar||''))}
+    if(q.value.trim())return say('ask','اختار المنطقة من القايمة');
+    // اقتراح لحد 3 مناطق، والسؤال جاهز يتقري للعميل
+    const none=['ولا واحدة، هدوّر',()=>{zf='';skip=true;fill();q.focus()}],L=t.top;
+    if(skip)return say('ask','اسأل العميل: «حضرتك في أنهي منطقة؟»\nواكتبها في «دوّر على المنطقة»');
+    if(L.length)return say(t.sure?'ok':'maybe',(t.sure?'📍 العنوان بيقول '+areaNm(L[0]):'المناطق القريبة من العنوان')+`\nاسأل العميل: «حضرتك في ${L.map(areaNm).join(' ولا ')}؟»`,...L.map(g=>[areaNm(g),()=>take(g.id)]),none);
+    if(t.zone){if(zf!==t.zone){zf=t.zone;fill()}return say('maybe',`العنوان في ${zf}، بس المنطقة مش واضحة\nاسأل العميل: «حضرتك فين في ${zf}؟» واختار من القايمة`,none)}
+    return say('ask',adr().trim()?'العنوان مش موضح المنطقة\nاسأل العميل: «حضرتك في أنهي منطقة؟»':'')};
+  const fill=keep=>{const k=norm(q.value),l=ds.filter(x=>k?norm(x.ar+x.name+x.zone).includes(k):!zf||x.zone===zf||x.id===keep);d.innerHTML=`<option value="">${k?l.length?'اختار من '+l.length+' نتيجة':'مفيش منطقة بالاسم ده':'اختار المنطقة'}</option>`+l.map(x=>`<option value="${h(x.id)}">${h(x.ar)}${x.zone&&x.zone!==x.ar?' · '+h(x.zone):''}</option>`).join('');if(keep&&l.some(x=>x.id===keep))d.value=keep};
+  const load=async keep=>{const n=++req;ds=[];zf='';skip=false;fill();if(!c.value)return hint();d.disabled=busy=true;try{const r=S.ds[c.value]??=await api.bosta('districts',{city:c.value});if(n!==req)return;ds=r;fill(keep)}catch(e){m.textContent=e.message}finally{if(n===req){d.disabled=busy=false;hint()}}};
+  S.ds??={};if(a.city_id){c.innerHTML=`<option value="${h(a.city_id)}" data-n="${h(a.city)}">${h(o.city||a.city)}</option>`;d.innerHTML=`<option value="${h(a.district_id)}">${h(a.district)}</option>`}
+  c.onchange=()=>{q.value='';load()};q.oninput=()=>{fill(d.value);hint()};d.onchange=hint;
+  let tm;['address','city'].forEach(n=>$(`#dlg [name="${n}"]`)?.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>d.isConnected&&hint(),500)}));
+  // مينفعش يتحفظ والتحذير لسه مفتوح، أو والبحث مكتوب ومحدش اختار
+  d.form.addEventListener('submit',e=>{clearTimeout(tm);hint();const why=busy?'استنى ثانية، المناطق بتحمّل':block?'راجع تحذير المنطقة الأول':q.value.trim()&&!d.value?'اختار المنطقة من القايمة، أو امسح البحث':'';if(why){e.preventDefault();e.stopImmediatePropagation();toast(why);box.scrollIntoView({block:'center'})}},true);
+  busy=true;
   try{S.cities??=await api.bosta('cities',{});if(!S.cities.length){S.cities=null;throw new Error('بوسطة مرجعتش قايمة المحافظات')}
     if(!c.isConnected)return;c.innerHTML='<option value="">اختار المحافظة</option>'+S.cities.map(x=>`<option value="${h(x.id)}" data-n="${h(x.name)}">${h(x.ar)}</option>`).join('');
-    const g=S.cities.find(x=>x.id===a.city_id)||S.cities.find(x=>norm(o.city)&&[norm(x.ar),norm(x.name)].includes(norm(o.city)))||cityIn(o.city)||cityIn(o.address);if(g){c.value=g.id;await load(a.district_id)}}
-  catch(e){m.textContent=e.message}}
+    const g=S.cities.find(x=>x.id===a.city_id)||S.cities.find(x=>norm(o.city)&&[norm(x.ar),norm(x.name)].includes(norm(o.city)))||cityIn(o.city)||cityIn(o.address);busy=false;if(g){c.value=g.id;await load(a.district_id)}}
+  catch(e){busy=false;m.textContent=e.message}}
+// قبل الشحن: كل أوردر منطقته مش زي عنوانه بيظهر عليه تحذير أحمر
+const clashOf=ids=>{const x=ids.map(i=>S.clash?.[i]).find(Boolean);return x?`راجع منطقة أوردر ${x} الأول من «عدّل البيانات»`:''};
+async function areaCheck(){const l=(S.tab==='ship'?S.shipL||[]:S.tab==='prep'&&S.step===0?S.prep?.[0]||[]:[]).filter(o=>o.bosta_addr?.district_id&&o.bosta_addr.city_id);if(!l.length)return;S.ds??={};try{S.cities??=await api.bosta('cities',{})}catch{return}
+  for(const o of l){const b=o.bosta_addr;let ds;try{ds=S.ds[b.city_id]??=await api.bosta('districts',{city:b.city_id})}catch{return}
+    if(AOK().includes(o.id+':'+b.district_id)){delete S.clash?.[o.id];continue}const{g,x,bad}=areaClash(areaP(b.city_id,(S.cities||[]).find(x=>x.id===b.city_id)?.ar||o.city||'',ds),ds,o.address,o.city,b.city_id,b.district_id);if(!bad){delete S.clash?.[o.id];continue}(S.clash??={})[o.id]=o.order_no;
+    const e=[...document.querySelectorAll('#main [data-a="edit"]')].find(e=>e.dataset.id===o.id)?.closest('.ord');if(e&&!e.querySelector('.aw'))e.insertAdjacentHTML('afterbegin',`<div class="aw" role="alert">⚠️ راجع المنطقة قبل الشحن: العنوان ${h(g.ar)}، والمتسجل ${h(x.ar)}. دوس «عدّل البيانات»</div>`)}}
 const readBosta=()=>{const c=$('#bc'),d=$('#bd');return c?.value&&d?.value?{city_id:c.value,city:c.selectedOptions[0].dataset.n,district_id:d.value,district:d.selectedOptions[0].textContent}:null};
 // لو القايمة لسه بتحمّل أو محدش غيّر المحافظة، المنطقة القديمة بتفضل زي ما هي ومتتمسحش
 const keepBosta=o=>{const n=readBosta();if(n)return n;const a=o?.bosta_addr,c=$('#bc')?.value;return a?.district_id&&(!c||c===a.city_id)?{city_id:a.city_id,city:a.city,district_id:a.district_id,district:a.district}:null};
@@ -568,7 +604,7 @@ async function draw(){
   const was=S.mine;[S.cfg,S.stats,S.queue]=await Promise.all([api.settings(),api.stats(),api.queue()]);S.n={prep:0,bosta:0,join:0,ship:0,tk:0};if(shipper()||admin()){if(Date.now()-(S.swept||0)>6e5){S.swept=Date.now();try{const k=await api.sweep();if(k)toast(k+' أوردر مردش ورجع لموظف التأكيد')}catch{}}S.n.tk=await api.tkOpen();const c=await api.orders({status:'confirmed',limit:1000});S.n.ship=c.filter(o=>!held(o)&&!o.ship_ready_at&&missed(o).no.length<CR.pre.max).length;S.n.prep=c.filter(o=>o.ship_ready_at&&!held(o)).length}if(admin()){S.n.join=S.stats.filter(s=>!s.active&&s.role==='employee'&&!+s.delivered&&!+s.shipped&&!+s.cancelled&&!+s.returned).length;S.n.bosta=(await api.orders({bosta:1,limit:200})).filter(o=>arrived(o)||cameBack(o)).length}S.mine=admin()?S.queue:shipper()?S.n.ship:Number(S.stats.find(s=>s.id===S.me.id)?.waiting||0);bump(await api.pending(S.me));if(!S.pushed){S.pushed=1;pushSync()}pushNag();document.title=(S.mine?`(${S.mine}) `:'')+'سيستم تأكيد الأوردرات';S.stats=S.stats.map(s=>({...s,rate:s.rate==null?null:+s.rate}));
   if(!tabs().some(t=>t[0]===S.tab)){S.tab=tabs()[0][0];S.emp=null}
   const html=await V[S.tab]();if(r!==run)return;
-  document.body.classList.remove('auth');queueMicrotask(fillShots);queueMicrotask(fillRates);$('#demo').hidden=!DEMO;const det=$('#blk')?.open;$('#main').innerHTML=html;nextStep();if(S.tab==='prep'&&S.step===2)loadPicks();if(det&&$('#blk'))$('#blk').open=true;
+  document.body.classList.remove('auth');queueMicrotask(fillShots);queueMicrotask(fillRates);$('#demo').hidden=!DEMO;const det=$('#blk')?.open;$('#main').innerHTML=html;nextStep();areaCheck();if(S.tab==='prep'&&S.step===2)loadPicks();if(det&&$('#blk'))$('#blk').open=true;
   const it=([k,t,n],c)=>`<button data-a="tab" data-id="${k}" aria-current="${k===S.tab}">${ico(k)}<span>${c||t}</span>${cnt(n)}</button>`,short={track:'المتابعة',tickets:'الشكاوي',ship:'الشحن',home:'الرئيسية',orders:'الأوردرات',prep:'التجهيز',confirm:'التوصيل',wallet:'محفظتي',level:'اللفل',set:'الإعدادات'};
   $('#nav').innerHTML=menu().map(([g,l])=>(g?`<div class="grp">${g}</div>`:'')+l.map(x=>it(x)).join('')).join('')+(DEMO?'':`<button data-a="out">${ico('out')}<span>تسجيل الخروج</span></button>`);
   $('#tabs').innerHTML=tabs().filter(x=>short[x[0]]).slice(0,4).map(x=>it(x,short[x[0]])).join('');
@@ -666,7 +702,7 @@ const A={
         await draw();toast(r?.error?'بوسطة رفضت: '+r.error:r?.unknown?'الرد من بوسطة اتقطع، راجعه من صفحة التجهيز':'الأوردر ده اتغيرت حالته');return true}
       catch(e){toast(e.message);return false}})},
   called:(i,b)=>go(()=>api.logCall(i,!!b.dataset.v),b.dataset.v?'اتسجل إنه رد':'اتسجل إنه مردش'),
-  s4:(i,b)=>{const v=b.dataset.v,c=b.dataset.code;
+  s4:(i,b)=>{const v=b.dataset.v,c=b.dataset.code;const cl=v==='go'&&clashOf([i]);if(cl)return toast(cl);
     if(v==='go')return go(()=>api.shipReady(i),'راح لصفحة التجهيز');
     if(v==='cancel')return ask(`<h2>العميل لغى الأوردر؟</h2><p>${c&&b.closest('.ord').querySelector('.st.shipped')?'الشحنة خرجت، فهيتسجل إلغاء بعد الشحن ويتحسب على الموظف.':'لسه متشحنش، فهيتسجل إلغاء عند موظف التأكيد ومش هيتحسبله أوردر مؤكد.'+(c?' افتكر تلغي البوليصة من بوسطة.':'')}</p><label>سبب الإلغاء<textarea name="r" rows="3" required minlength="3" placeholder="مثلاً: العميل قال مش عايزه"></textarea></label>`,x=>String(x.r||'').trim().length<3?(toast('اكتب سبب الإلغاء'),false):go(()=>api.shipCancel(i,x.r.trim()),'اتسجل إلغاء'));
     if(v==='hold'){const d=new Date();d.setDate(d.getDate()+1);return ask(`<h2>الشحن يتأجل لإمتى؟</h2><label>اليوم<input name="u" type="date" required min="${new Date().toLocaleDateString('en-CA')}" value="${d.toLocaleDateString('en-CA')}"></label>`,x=>go(()=>api.shipHold(i,x.u),'اتأجل لـ '+day(x.u)))}
@@ -691,7 +727,7 @@ const A={
   member:(i,b)=>b.dataset.v?go(()=>api.member(i,true),'الحساب اشتغل'):ask(`<h2>توقف حساب ${h(nameOf(i))}؟</h2><p>مش هيقدر يدخل. أوردراته وفلوسه هتفضل متسجلة، وتقدر تفعّله من الإعدادات.</p>`,()=>go(async()=>{await api.member(i,false);S.emp=null},'الحساب وقف')),
   step:i=>{S.step=+i;return draw()},
   yesall:()=>{const c=S.yes;ask(`<h2>توافق إن ${c.length} شحنة اتسلموا؟</h2><p>هيتسجلوا استلام، ونسبة الموظفين هتتحدث.</p>`,()=>go(()=>api.resolve(c,'delivered',null,true),n=>n+' أوردر اتسجلوا استلام'))},backall:()=>retDlg(S.back),
-  bship:()=>{const ids=[...S.sel];ask(`<h2>تشحن ${ids.length} أوردر على بوسطة؟</h2><p>هيتعمل ${ids.length} بوليصة على حسابك في بوسطة. بعدها اطبعهم من "بيتجهز".</p><p id="prog" class="soft" role="status"></p>`,async()=>{const r=[];let stop='';for(let i=0;i<ids.length;i+=5){$('#prog').textContent=`اتبعت ${i} من ${ids.length}`;try{r.push(...await api.bosta('ship',{ids:ids.slice(i,i+5)}))}catch(e){stop=e.message;break}}
+  bship:()=>{const cl=clashOf(S.sel);if(cl)return toast(cl);const ids=[...S.sel];ask(`<h2>تشحن ${ids.length} أوردر على بوسطة؟</h2><p>هيتعمل ${ids.length} بوليصة على حسابك في بوسطة. بعدها اطبعهم من "بيتجهز".</p><p id="prog" class="soft" role="status"></p>`,async()=>{const r=[];let stop='';for(let i=0;i<ids.length;i+=5){$('#prog').textContent=`اتبعت ${i} من ${ids.length}`;try{r.push(...await api.bosta('ship',{ids:ids.slice(i,i+5)}))}catch(e){stop=e.message;break}}
     const ok=r.filter(x=>x.code).length,no=r.filter(x=>x.error).length,q=r.filter(x=>x.unknown).length;if(ok&&!no&&!q&&!stop)S.step=1;await draw();toast([ok&&ok+' بوليصة اتعملت',no&&no+' بوسطة رفضتهم، السبب مكتوب عليهم',q&&q+' محتاجين تتأكد منهم',stop].filter(Boolean).join('، ')||'مفيش أوردر اتبعت');return true})},
   awb:async()=>{const c=S.prep[1].map(o=>o.code);for(let i=0;i<c.length;i+=50)await pdf(c.slice(i,i+50));askPrinted(c)},
   awbsel:async()=>{const c=S.prep[1].filter(o=>S.pk[1].has(o.id)).map(o=>o.code);if(!c.length)return toast('حدد البوالص الأول');for(let i=0;i<c.length;i+=50)await pdf(c.slice(i,i+50));askPrinted(c)},
