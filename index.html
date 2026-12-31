@@ -62,6 +62,7 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 .half{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));align-items:start}
 @media(max-width:760px){.six{grid-template-columns:repeat(4,minmax(0,1fr))}.kpi{grid-template-columns:1fr 1fr}.kpi .zone .num{font-size:20px}.hd{display:none}.ord{grid-template-columns:1fr 1fr}.ord>:first-child:not(:only-child){grid-column:1/-1}.ord .row{grid-column:1/-1;justify-content:flex-start}.prep>:nth-child(2){grid-column:1/-1}.lv{grid-template-columns:repeat(3,1fr)}.lv label:first-child{grid-column:1/3}.lv button{grid-column:3;grid-row:1}.rank{grid-template-columns:38px minmax(0,1fr) 56px}.rank .track{grid-column:1/-1;grid-row:2}.ord .row{position:relative}.more{position:static}.more>div{inset-inline-end:0}.paytb thead{display:none}.paytb tr{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--line);padding-block:8px}.paytb td{border:0;padding:4px}}
 .outc{background:#d92d20;color:#fff;font-weight:700;border-radius:8px;padding:8px 12px;margin-bottom:8px}.outc.ok{background:#1f7a4d}.outn{display:block;margin-top:4px;background:#d92d20;color:#fff;border-radius:999px;padding:2px 8px;font-size:.8rem;font-weight:700}.pday>div{display:flex;gap:8px}.pday label{flex:1;margin:0;position:relative}.pday input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}.pday span{display:grid;place-items:center;gap:2px;padding:12px 4px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink)}.pday i{font-style:normal;font-size:14px;opacity:.75}.pday input:checked+span{background:var(--btn,#b0631f);border-color:var(--btn,#b0631f);color:#fff}.pday input:focus-visible+span{outline:3px solid var(--acc);outline-offset:2px}
+#bg{margin-top:8px;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--line)}#bg[hidden]{display:none}#bg.ok{color:var(--ok)}#bg.warn{border:2px solid var(--bad);color:var(--bad)}#bg button{min-height:42px}
 </style><script>try{const t=localStorage.getItem('orders-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch{}</script>
 </head><body class="auth">
 <div class="shell" id="shell">
@@ -478,16 +479,67 @@ const bsText=o=>o.bosta_code?(o.bosta_type==='RTO'&&[21,24,30,41].includes(o.bos
 const arrived=o=>o.bosta_code===45&&o.bosta_type!=='RTO',cameBack=o=>o.bosta_code===46;
 const lack=o=>[!/^(20|0020)?0?1\d{9}$/.test(clean(o.phone))&&'تليفون صح',!o.bosta_addr?.district_id&&'منطقة بوسطة',String(o.address||'').trim().length<6&&'عنوان بالتفصيل',o.amount==null&&'السعر',o.amount>30000&&'التحصيل أكبر من 30,000'].filter(Boolean);
 const norm=t=>String(t||'').toLowerCase().replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/محافظه|^ال|[^\p{L}\d]/gu,'');
+const AREA=(()=>{
+// اقتراح المنطقة من العنوان: بيدوّر على أسامي مناطق بوسطة جوه الكلام اللي العميل كتبه
+const gn=s=>String(s||'').normalize('NFKC').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\u064B-\u0652\u0640\u200c-\u200f\u202a-\u202e]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ء/g,'').toLowerCase()
+  .replace(/(\d)([^\d\s])/g,'$1 $2').replace(/([^\d\s])(\d)/g,'$1 $2').replace(/[^0-9a-z\u0621-\u064a]+/g,' ').trim().replace(/(^| )(ابو|ابي|عبد) (?=[\u0621-\u064a]{2})/g,'$1$2');
+const GO={اول:1,اولي:1,تاني:2,ثاني:2,تانيه:2,ثانيه:2,تالت:3,ثالث:3,ثالثه:3,رابع:4,رابعه:4,خامس:5,خامسه:5,سادس:6,سادسه:6,سابع:7,سابعه:7,ثامن:8,ثامنه:8,تاسع:9,تاسعه:9,عاشر:10,عاشره:10};
+const NUM=/^\d+$/,GX=/^(شارع|ش|طريق|صيدليه|صيدليات|مسجد|جامع|مدرسه|كوبري|مستشفي|نادي|بنك|محل|مطعم|قهوه|كافيه|معهد|بنزينه|مصنع|شركه|دكتور|د|برج|موقف|ميدان|ماركت|كارفور|عياده|كليه|جامعه|مديريه|مدريه|مكتب|استاد|فندق|سنتر)$/,GP=/^(مركز|مدينه|مدينت|قريه|حي|عزبه|نجع|منطقه|كمبوند|بندر|ارض|مساكن)$/;
+const gt=s=>gn(s).split(' ').filter(Boolean).map(w=>{w=w.replace(/^(و|ب|ل)?ال(?=..)/,'').replace(/^لل(?=..)/,'');return NUM.test(w)?String(+w):w==='مدينت'?'مدينه':w});
+const gord=t=>t.map((w,i)=>GO[w]&&/^(حي|مجاوره|منطقه|تجمع|مرحله|قسم)$/.test(t[i-1]||'')?String(GO[w]):w);
+const gk=s=>gord(gt(s)).join(' ');
+// كلمتين زي بعض ولو فيه غلطة إملائية واحدة
+const ged=(a,b)=>{if(Math.abs(a.length-b.length)>1)return 9;let i=0;while(i<a.length&&a[i]===b[i])i++;let x=a.slice(i),y=b.slice(i);while(x&&y&&x[x.length-1]===y[y.length-1]){x=x.slice(0,-1);y=y.slice(0,-1)}return x.length<2&&y.length<2?1:9};
+const plain=w=>!/\d/.test(w)&&!GX.test(w)&&!GP.test(w);
+const vow=(a,b)=>{const[x,y]=a.length<b.length?[a,b]:[b,a];return x.length>3&&y.length===x.length+1&&[...y].some((c,i)=>i&&'اوي'.includes(c)&&y.slice(0,i)+y.slice(i+1)===x)};
+const geq=(a,b)=>a===b?1:plain(a)&&plain(b)&&(a.length>4&&b.length>4&&ged(a,b)===1||vow(a,b))?.65:0;
+function gfind(d,a,W,M){let best=0;
+  for(let i=0;i+d.length<=a.length;i++){let s=0,mx=0,real=0,j=0;
+    for(;j<d.length;j++){const e=geq(d[j],a[i+j]);if(!e)break;const n=NUM.test(d[j]),g=GP.test(d[j]),w=e*(n?.8:g?.3:W&&W[d[j]]||1);s+=w;mx=Math.max(mx,w);if(!n&&!g)real+=e}
+    if(j<d.length||M&&real<=1&&d.some((w,k)=>plain(w)&&M.has(i+k)))continue;const two=real>=1.6;s=Math.max(mx,two?1:0)+.35*(s-mx)+(two?.25:0);
+    const p=a[i-1]||'',g=NUM.test(p)?a[i-2]||'':p;best=Math.max(best,s*(GX.test(g)?.25:GP.test(p)?1.15:1))}
+  return best}
+function gprep(cities,ds){const CN=new Set(cities.flatMap(c=>[c.ar,c.alias].filter(Boolean).map(gk))),l=[];
+  for(const c of cities)for(const x of ds[c.id]||[]){const full=String(x.ar||x.name),m=full.match(/^(.*?)\s*[(（](.*?)[)）]\s*$/),nm=m?m[1]:full,z=gk(x.zone),N=new Set([gk(nm)]);
+    const bits=nm.split(/\s*-\s*/);if(bits.length>1)bits.forEach((p,i)=>{const k=gk(p);if(k&&!CN.has(k)&&!(i&&k===z)&&!/^(شوارع|امتداد|مجاورات|عمارات|فيلات)$/.test(k))N.add(k)});
+    if(/^من /.test(nm))nm.slice(3).split(/ حتي | الي /).forEach(p=>{const k=gk(p);if(k&&k!==z&&!CN.has(k))N.add(k)});
+    const w=gk(nm).split(' '),r=w.slice(1).join(' ');if(r&&GP.test(w[0])&&!NUM.test(w[1])&&!CN.has(r))N.add(r);if(w[0]==='منطقه'&&NUM.test(w[1]))N.add('حي '+r);
+    l.push({c:c.id,id:x.id,ar:full,zone:x.zone||'',t:[...N].map(k=>k.split(' ')).filter(t=>t[0]&&!(t.length===1&&(NUM.test(t[0])||t[0].length<2||!plain(t[0])))),z,q:m?gk(m[2]):'',big:/^(مركز|مدينه)$/.test(w[0])&&gk(nm)===z,road:GX.test(w[0]),cn:CN.has(gk(nm))})}
+  const W={};l.forEach(x=>new Set(x.t.flat()).forEach(w=>W[w]=(W[w]||0)+1));for(const k in W)W[k]=W[k]>40?.35:W[k]>12?.55:W[k]>5?.8:1;
+  return{l,W,Z:[...new Set(l.flatMap(x=>[x.z,x.q]))].filter(k=>k&&!CN.has(k)).map(k=>[k,k.split(' ')]),C:cities.map(c=>[c.id,[c.ar,c.alias].filter(Boolean).map(x=>gk(x).split(' '))])}}
+// بيرجع null لو العنوان مش واضح: مبيخمّنش
+function guessArea(P,addr,cityId,typed){const al=[...gord(gt(addr)),'|',...gord(gt(typed))],zs={},M=new Set();
+  // اسم من كلمتين زي "دار السلام" بيحجز كلماته، عشان "السلام" لوحدها متتحسبش منطقة تانية
+  P.l.forEach(x=>{if(!cityId||x.c===cityId)x.t.forEach(t=>{if(t.filter(plain).length>1)for(let i=0;i+t.length<=al.length;i++)if(t.every((w,j)=>w===al[i+j])&&!GX.test(al[i-1]||''))t.forEach((w,j)=>M.add(i+j))})});P.Z.forEach(([k,t])=>{const s=gfind(t,al,null,M);if(s)zs[k]=s});const named=Object.keys(zs).filter(k=>zs[k]>=.8);
+  const ch=new Set(P.C.filter(([,t])=>t.some(x=>gfind(x,al)>.2)).map(x=>x[0])),R=[];
+  for(const x of P.l){let n=0;x.t.forEach((t,i)=>n=Math.max(n,gfind(t,al,P.W,M)*(i?.9:1)));if(!n)continue;
+    const same=x.z===x.t[0]?.join(' '),z=zs[x.z]||0,q=zs[x.q]||0;let s=2*n+(same?0:1.2*z)+(z?0:1.2*q);
+    if(!same&&!z&&!q)s-=x.q?1.2:.35;if(x.cn)s-=1.3;if(x.big)s-=1;if(x.road)s-=.5;if(!z&&!q&&/^منطقه (صناعيه|حره|مركزيه)/.test(x.t[0]?.join(' ')||''))s-=1;if(named.length&&!named.includes(x.z)&&!named.includes(x.q))s-=.9;
+    const own=s;s+=(cityId?x.c===cityId?1.6:-.8:0)+(ch.has(x.c)?1:0);R.push({x,s,own,n,same})}
+  R.sort((a,b)=>b.s-a.s);let b=R[0];const f=b&&(b.x.big||b.same)&&R.find(r=>r!==b&&r.x.z===b.x.z&&!r.same&&!r.x.big&&r.n>=.95&&b.s-r.s<2.5);if(f){f.s=b.s+.6;b=f;R.splice(R.indexOf(f),1);R.unshift(f)}if(!b||b.own<.55||cityId&&b.x.c!==cityId&&b.own<2)return null;const o=R.find(r=>r.x.ar!==b.x.ar),gap=b.s-(o?o.s:0);
+  return{c:b.x.c,id:b.x.id,ar:b.x.ar,zone:b.x.zone,own:+b.own.toFixed(2),gap:+gap.toFixed(2),sure:b.own>=1.55&&gap>=.5,alt:o?.x.ar}}
+return{gprep,guessArea,gfind,gord,gt,gk}})();
 // اختيار المحافظة والمنطقة من قوايم بوسطة جوه فورم الأوردر
 async function bostaPick(o){
-  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0;
+  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0,mine=!a.district_id,auto='';
+  const box=document.createElement('div');box.id='bg';box.setAttribute('role','status');box.hidden=true;d.closest('label').after(box);
+  const adr=()=>$('#dlg [name="address"]')?.value||'',typed=()=>$('#dlg [name="city"]')?.value||'';
+  const say=(cl,t,g)=>{box.hidden=!t;box.className=cl;box.textContent=t;if(g){const b=document.createElement('button');b.type='button';b.textContent='اختار '+g.ar;b.onclick=()=>{q.value='';fill(g.id);mine=false;auto='';hint()};box.append(b)}};
+  // بيقرا العنوان ويقترح المنطقة. الموظف هو اللي بيأكد، ولو العنوان مش واضح مبنخمّنش
+  const hint=()=>{if(!ds.length||!c.value)return say('','');let g=null;try{g=AREA.guessArea((S.gp??={})[c.value]??=AREA.gprep([{id:c.value,ar:c.selectedOptions[0]?.textContent||''}],{[c.value]:ds}),adr(),c.value,typed())}catch{}
+    if(mine&&(!d.value||d.value===auto)){if(g?.sure){q.value='';fill(g.id);auto=g.id;return say('ok','📍 مقترحة من العنوان، راجعها مع العميل')}if(auto){auto='';fill()}
+      return g?say('maybe','مش متأكد من العنوان. ممكن تكون:',g):say('ask',adr().trim()?'العنوان مش موضح المنطقة. اسأل العميل: حضرتك في أنهي منطقة؟':'')}
+    const x=ds.find(x=>x.id===d.value);if(g?.sure&&x&&x.id!==g.id&&x.zone!==g.zone)return say('warn',`⚠️ العنوان مكتوب فيه ${g.ar}، والمختار ${x.ar}. راجع العميل`,g);say('','')};
   const fill=(keep)=>{const k=norm(q.value),l=ds.filter(x=>!k||norm(x.ar+x.name+x.zone).includes(k));d.innerHTML=(k&&l.length?'':'<option value="">اختار المنطقة</option>')+l.map(x=>`<option value="${h(x.id)}">${h(x.ar)}${x.zone&&x.zone!==x.ar?' · '+h(x.zone):''}</option>`).join('');if(keep&&l.some(x=>x.id===keep))d.value=keep};
-  const load=async keep=>{const n=++req;ds=[];fill();if(!c.value)return;d.disabled=true;try{const r=S.ds[c.value]??=await api.bosta('districts',{city:c.value});if(n!==req)return;ds=r;fill(keep)}catch(e){m.textContent=e.message}finally{if(n===req)d.disabled=false}};
+  const load=async keep=>{const n=++req;ds=[];fill();if(!c.value)return;d.disabled=true;try{const r=S.ds[c.value]??=await api.bosta('districts',{city:c.value});if(n!==req)return;ds=r;fill(keep);hint()}catch(e){m.textContent=e.message}finally{if(n===req)d.disabled=false}};
   S.ds??={};if(a.city_id){c.innerHTML=`<option value="${h(a.city_id)}" data-n="${h(a.city)}">${h(o.city||a.city)}</option>`;d.innerHTML=`<option value="${h(a.district_id)}">${h(a.district)}</option>`}
-  c.onchange=()=>{q.value='';load()};q.oninput=()=>fill(d.value);
+  c.onchange=()=>{q.value='';mine=true;auto='';load()};q.oninput=()=>{fill(d.value);if(q.value.trim())say('','')};d.onchange=()=>{mine=!d.value;auto='';hint()};
+  let tm;$('#dlg [name="address"]')?.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>{if(d.isConnected&&!q.value.trim())hint()},700)});
+  // المحافظة مكتوبة وسط كلام تاني زي "القاهره مدينه السلام" أو Giza Governorate
+  const cityIn=t=>{const w=AREA.gord(AREA.gt(t)),l=S.cities.map(x=>[x,Math.max(...[x.ar,x.name].map(k=>k?AREA.gfind(AREA.gk(k).split(' '),w):0))]).filter(x=>x[1]>=.6).sort((a,b)=>b[1]-a[1]);return l.length===1||l.length&&l[0][1]>l[1][1]?l[0][0]:null};
   try{S.cities??=await api.bosta('cities',{});if(!S.cities.length){S.cities=null;throw new Error('بوسطة مرجعتش قايمة المحافظات')}
     if(!c.isConnected)return;c.innerHTML='<option value="">اختار المحافظة</option>'+S.cities.map(x=>`<option value="${h(x.id)}" data-n="${h(x.name)}">${h(x.ar)}</option>`).join('');
-    const g=S.cities.find(x=>x.id===a.city_id)||S.cities.find(x=>norm(o.city)&&[norm(x.ar),norm(x.name)].includes(norm(o.city)));if(g){c.value=g.id;await load(a.district_id)}}
+    const g=S.cities.find(x=>x.id===a.city_id)||S.cities.find(x=>norm(o.city)&&[norm(x.ar),norm(x.name)].includes(norm(o.city)))||cityIn(o.city)||cityIn(o.address);if(g){c.value=g.id;await load(a.district_id)}}
   catch(e){m.textContent=e.message}}
 const readBosta=()=>{const c=$('#bc'),d=$('#bd');return c?.value&&d?.value?{city_id:c.value,city:c.selectedOptions[0].dataset.n,district_id:d.value,district:d.selectedOptions[0].textContent}:null};
 // لو القايمة لسه بتحمّل أو محدش غيّر المحافظة، المنطقة القديمة بتفضل زي ما هي ومتتمسحش
