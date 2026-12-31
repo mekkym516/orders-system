@@ -483,12 +483,13 @@ const norm=t=>String(t||'').toLowerCase().replace(/[أإآ]/g,'ا').replace(/ة/
 const AREA=(()=>{
 // اقتراح المنطقة من العنوان: بيدوّر على أسامي مناطق بوسطة جوه الكلام اللي العميل كتبه
 const gn=s=>String(s||'').normalize('NFKC').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\u064B-\u0652\u0640\u200c-\u200f\u202a-\u202e]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ء/g,'').toLowerCase()
-  .replace(/(\d)([^\d\s])/g,'$1 $2').replace(/([^\d\s])(\d)/g,'$1 $2').replace(/[^0-9a-z\u0621-\u064a]+/g,' ').trim().replace(/(^| )(ابو|ابي|عبد) (?=[\u0621-\u064a]{2})/g,'$1$2');
+  .replace(/(\d)([^\d\s])/g,'$1 $2').replace(/([^\d\s])(\d)/g,'$1 $2').replace(/[^0-9a-z\u0621-\u064a]+/g,' ').trim().replace(/(^| )(?:(?:ال)?سادسه? من|سته) (?=اكتوبر)/g,(_,a)=>a+'6 ').replace(/(^| )(ابو|ابي|عبد) (?=[\u0621-\u064a]{2})/g,'$1$2');
 const GO={اول:1,اولي:1,تاني:2,ثاني:2,تانيه:2,ثانيه:2,تالت:3,ثالث:3,ثالثه:3,رابع:4,رابعه:4,خامس:5,خامسه:5,سادس:6,سادسه:6,سابع:7,سابعه:7,ثامن:8,ثامنه:8,تاسع:9,تاسعه:9,عاشر:10,عاشره:10};
 const NUM=/^\d+$/,GX=/^(شارع|ش|طريق|صيدليه|صيدليات|مسجد|جامع|مدرسه|كوبري|مستشفي|نادي|بنك|محل|مطعم|قهوه|كافيه|معهد|بنزينه|مصنع|شركه|دكتور|د|برج|موقف|ميدان|ماركت|كارفور|عياده|كليه|جامعه|مديريه|مدريه|مكتب|استاد|فندق|سنتر)$/,GP=/^(مركز|مدينه|مدينت|قريه|حي|عزبه|نجع|منطقه|كمبوند|بندر|ارض|مساكن)$/;
-const gt=s=>gn(s).split(' ').filter(Boolean).map(w=>{w=w.replace(/^(و|ب|ل)?ال(?=..)/,'').replace(/^لل(?=..)/,'');return NUM.test(w)?String(+w):w==='مدينت'?'مدينه':w});
-const gord=t=>t.map((w,i)=>GO[w]&&/^(حي|مجاوره|منطقه|تجمع|مرحله|قسم)$/.test(t[i-1]||'')?String(GO[w]):w);
-const gk=s=>gord(gt(s)).join(' ');
+const gt=s=>gn(s).split(' ').filter(Boolean).map(w=>{w=w.replace(/^(و|ب|ل)?ال(?=..)/,'').replace(/^لل(?=..)/,'');return NUM.test(w)?String(+w):w==='مدينت'?'مدينه':w}).filter((w,i,a)=>!(w==='ال'&&NUM.test(a[i+1]||'')));
+// "اكتوبر" لوحدها يعني "٦ اكتوبر"
+const gord=t=>t.flatMap((w,i)=>w==='اكتوبر'&&!/^(\d+|من|سادس|سته)$/.test(t[i-1]||'')?['6',w]:[w]).map((w,i,t)=>GO[w]&&/^(حي|مجاوره|منطقه|تجمع|مرحله|قسم)$/.test(t[i-1]||'')?String(GO[w]):w);
+const gk=s=>gord(gt(s)).join(' ').replace(/^قسم (?=(تبين|قصر نيل|ضواحي)$)/,'');
 // كلمتين زي بعض ولو فيه غلطة إملائية واحدة
 const ged=(a,b)=>{if(Math.abs(a.length-b.length)>1)return 9;let i=0;while(i<a.length&&a[i]===b[i])i++;let x=a.slice(i),y=b.slice(i);while(x&&y&&x[x.length-1]===y[y.length-1]){x=x.slice(0,-1);y=y.slice(0,-1)}return x.length<2&&y.length<2?1:9};
 const plain=w=>!/\d/.test(w)&&!GX.test(w)&&!GP.test(w);
@@ -531,26 +532,32 @@ function topAreas(P,addr,cityId,typed){const g=guessArea(P,addr,cityId,typed),ou
   // مفيش غير المحافظة: مناطق المدينة نفسها زي "اسيوط" و"اسيوط 02" و"مركز اسيوط"
   if(!out.length&&!zn.some(k=>P.l.some(x=>x.z===k&&x.c===cityId))&&cityId){const c=(P.C.find(c=>c[0]===cityId)?.[1]||[]).map(t=>t.join(' '));P.l.filter(x=>x.c===cityId&&c.some(k=>{const a=gk(x.ar);return a===k||new RegExp('^(مركز|قسم|حي|مدينه) '+k+'$').test(a)||new RegExp('^'+k+' \\d+$').test(a)})).forEach(add);return{top:[],sure:false,zs:false,weak:out,zone:''}}
   const z1=out[0]?.zone,zs=!!g&&g.own>=1.55&&(g.sure||out.every(x=>x.zone===z1));return{top:out,sure:!!g?.sure,g,zs,zone:g?.sure?'':zn[0]&&P.l.find(x=>x.z===zn[0]&&(!cityId||x.c===cityId))?.zone||''}}
-return{gprep,topAreas,gfind,gord,gt,gk}})();
+// أماكن مشهورة العميل بيكتب محافظتها غلط، ومكانها الصح عند بوسطة
+const FAR=[['6 اكتوبر','جيزه','قاهره قليوبيه'],['شيخ زايد','جيزه','قاهره قليوبيه'],['حدايق اهرام','جيزه','قاهره'],['امبابه','جيزه','قاهره'],['بولاق دكرور','جيزه','قاهره'],['شبرا خيمه','قليوبيه','قاهره'],['عاشر من رمضان','شرقيه','قاهره قليوبيه'],['عبور','قاهره','قليوبيه']].map(([k,to,fr])=>[k.split(' '),to,fr.split(' ')]);
+const far=addr=>{const a=gord(gt(String(addr||'').replace(/[.،,\-–/\\()\n:؛|]+/g,' zzz ')));for(const[k,to,fr]of FAR)for(let i=0;i+k.length<=a.length;i++)if(k.every((w,j)=>a[i+j]===w)&&![1,2].some(n=>GX.test(a[i-n]||'')||/^(محور|اتجاه|قرب|بعد|قبل)$/.test(a[i-n]||'')))return{to,fr};return null};
+return{gprep,topAreas,gfind,gord,gt,gk,far}})();
 // اختيار المحافظة والمنطقة من قوايم بوسطة جوه فورم الأوردر
 const areaP=(city,ar,ds)=>(S.gp??={})[city]??=AREA.gprep([{id:city,ar}],{[city]:ds});
 const AOK=()=>{try{return JSON.parse(localStorage.getItem('orders-area-ok'))||[]}catch{return[]}};
 // العنوان بيقول منطقة والمتسجل منطقة تانية في مركز تاني؟
 const areaClash=(P,ds,addr,typed,city,did)=>{let t={top:[]};try{t=AREA.topAreas(P,addr,city,typed)}catch{}const x=ds.find(x=>x.id===did);return{t,g:t.top[0],x,bad:!!(t.zs&&x&&!t.top.some(g=>g.id===x.id||g.zone===x.zone||g.ar===x.ar))}};
+// المحافظة المختارة مش محافظة المكان المكتوب (زي أكتوبر والمختار القاهرة)
+const farCity=(addr,cid)=>{const f=AREA.far(addr);if(!f)return null;const by=k=>(S.cities||[]).find(x=>AREA.gk(x.ar)===k),to=by(f.to);return to?{to,bad:f.fr.some(k=>by(k)?.id===cid)}:null};
 const areaNm=x=>x.ar.replace(/\s*[(（](.*?)[)）]/,'، $1');
 async function bostaPick(o){
-  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0,busy=false,block='',zf='',skip=false,okd=AOK().includes(o.id+':'+a.district_id)?a.district_id:'';
+  const c=$('#bc'),d=$('#bd'),q=$('#bq'),m=$('#bm'),a=o.bosta_addr||{};let ds=[],req=0,busy=false,block='',zf='',skip=false,okd=AOK().includes(o.id+':'+a.district_id)?a.district_id:'',gok=AOK().includes(o.id+':gov');
   const box=document.createElement('div');box.id='bg';box.setAttribute('role','status');box.hidden=true;d.closest('label').after(box);
   const adr=()=>$('#dlg [name="address"]')?.value||'',typed=()=>$('#dlg [name="city"]')?.value||'';
   const say=(cl,t,...bs)=>{box.hidden=!t;box.className=cl;box.innerHTML='';t.split('\n').forEach((x,i)=>{const p=document.createElement(i?'b':'span');p.textContent=x;box.append(p)});block=cl==='warn'?t:'';bs.forEach(([l,f])=>{const b=document.createElement('button');b.type='button';b.textContent=l;b.onclick=()=>{f();hint()};box.append(b)})};
-  const take=id=>{q.value='';zf='';fill(id)},ack=()=>{okd=d.value;try{setPref('orders-area-ok',JSON.stringify([...AOK(),o.id+':'+d.value].slice(-300)))}catch{}};
+  const take=id=>{q.value='';zf='';fill(id)},ack=()=>{okd=d.value;note(d.value)},note=v=>{try{setPref('orders-area-ok',JSON.stringify([...AOK(),o.id+':'+v].slice(-300)))}catch{}};
   // المحافظة مكتوبة وسط كلام تاني زي "القاهره مدينه السلام" أو Giza Governorate
   const cityIn=t=>{const w=AREA.gord(AREA.gt(t)),l=(S.cities||[]).map(x=>[x,Math.max(...[x.ar,x.name].map(k=>k?AREA.gfind(AREA.gk(k).split(' '),w):0))]).filter(x=>x[1]>=.6).sort((a,b)=>b[1]-a[1]);return l.length===1||l.length&&l[0][1]>l[1][1]?l[0][0]:null};
   // السيستم مبيختارش المنطقة لوحده أبدًا: بيقول رأيه، والموظف هو اللي يدوس بعد ما يراجع العميل
   const hint=()=>{if(busy||!c.value||!ds.length)return say('','');const name=c.selectedOptions[0]?.textContent||'';
     const gov=cityIn((adr().match(/محافظ[هة]\s+\S+(?:\s+\S+)?/)||[''])[0])||cityIn(typed());
-    if(gov&&gov.id!==c.value&&okd!==(d.value||'x'))return say('warn',`⚠️ مكتوب محافظة ${gov.ar}، والمختار ${name}.`,['اختار '+gov.ar,()=>{c.value=gov.id;q.value='';load()}],...(d.value?[['لأ، العميل أكد '+name,ack]]:[]));
+    const fc=farCity(adr(),c.value);if(gov&&gov.id!==c.value&&fc?.to.id!==c.value&&okd!==(d.value||'x'))return say('warn',`⚠️ مكتوب محافظة ${gov.ar}، والمختار ${name}.`,['اختار '+gov.ar,()=>{c.value=gov.id;q.value='';load()}],...(d.value?[['لأ، العميل أكد '+name,ack]]:[]));
     const{t,g,x,bad}=areaClash(areaP(c.value,name,ds),ds,adr(),typed(),c.value,d.value);
+    if(fc?.bad&&!gok&&!t.sure&&(!d.value||okd!==d.value))return say('warn',`⚠️ المكان المكتوب في العنوان تبع محافظة ${fc.to.ar} عند بوسطة، والمختار ${name}.`,['اختار '+fc.to.ar,()=>{c.value=fc.to.id;q.value='';load()}],['لأ، العميل أكد '+name,()=>{gok=true;note('gov')}]);
     if(d.value){if(bad&&okd!==d.value)return say('warn',`⚠️ العنوان مكتوب فيه ${areaNm(g)}، والمختار ${areaNm(x)}\nاسأل العميل: «حضرتك في ${areaNm(g)} ولا ${areaNm(x)}؟»`,['اختار '+g.ar,()=>take(g.id)],['العميل أكد '+x.ar,ack]);return say('ok',a.district_id===d.value?'':'✓ اتأكد من العميل إنها '+(x?.ar||''))}
     if(q.value.trim())return say('ask','اختار المنطقة من القايمة');
     // اقتراح لحد 3 مناطق، والسؤال جاهز يتقري للعميل
@@ -575,7 +582,7 @@ async function bostaPick(o){
 const clashOf=ids=>{const x=ids.map(i=>S.clash?.[i]).find(Boolean);return x?`راجع منطقة أوردر ${x} الأول من «عدّل البيانات»`:''};
 async function areaCheck(){const l=(S.tab==='ship'?S.shipL||[]:S.tab==='prep'&&S.step===0?S.prep?.[0]||[]:[]).filter(o=>o.bosta_addr?.district_id&&o.bosta_addr.city_id);if(!l.length)return;S.ds??={};try{S.cities??=await api.bosta('cities',{})}catch{return}
   for(const o of l){const b=o.bosta_addr;let ds;try{ds=S.ds[b.city_id]??=await api.bosta('districts',{city:b.city_id})}catch{return}
-    if(AOK().includes(o.id+':'+b.district_id)){delete S.clash?.[o.id];continue}const{g,x,bad}=areaClash(areaP(b.city_id,(S.cities||[]).find(x=>x.id===b.city_id)?.ar||o.city||'',ds),ds,o.address,o.city,b.city_id,b.district_id);if(!bad){delete S.clash?.[o.id];continue}(S.clash??={})[o.id]=o.order_no;
+    if(AOK().includes(o.id+':'+b.district_id)){delete S.clash?.[o.id];continue}let{t,g,x,bad}=areaClash(areaP(b.city_id,(S.cities||[]).find(x=>x.id===b.city_id)?.ar||o.city||'',ds),ds,o.address,o.city,b.city_id,b.district_id);const fc=farCity(o.address,b.city_id);if(!bad&&x&&fc?.bad&&!t.sure&&!AOK().includes(o.id+':gov')){bad=true;g=fc.to}if(!bad){delete S.clash?.[o.id];continue}(S.clash??={})[o.id]=o.order_no;
     const e=[...document.querySelectorAll('#main [data-a="edit"]')].find(e=>e.dataset.id===o.id)?.closest('.ord');if(e&&!e.querySelector('.aw'))e.insertAdjacentHTML('afterbegin',`<div class="aw" role="alert">⚠️ راجع المنطقة قبل الشحن: العنوان ${h(g.ar)}، والمتسجل ${h(x.ar)}. دوس «عدّل البيانات»</div>`)}}
 const readBosta=()=>{const c=$('#bc'),d=$('#bd');return c?.value&&d?.value?{city_id:c.value,city:c.selectedOptions[0].dataset.n,district_id:d.value,district:d.selectedOptions[0].textContent}:null};
 // لو القايمة لسه بتحمّل أو محدش غيّر المحافظة، المنطقة القديمة بتفضل زي ما هي ومتتمسحش
